@@ -2,6 +2,8 @@
 
 ## Beta
 
+- Upgrade [java-caller](https://github.com/nvuillam/node-java-caller) to v7.0.0 (njre v4, tar v8), fixing known vulnerabilities in the bundled `tar` dependency
+
 ## [19.0.1] 2026-11-08
 
 - `--format` no longer reports `SpaceAroundMapEntryColon` on `[key: value]` maps and exits 0 again where v18 did ([#622](https://github.com/nvuillam/npm-groovy-lint/issues/622)). The rule has no fixer, so the `format` preset now keeps it `"off"`, as v18's default did. A user config that enables it still applies it.

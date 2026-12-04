@@ -33,7 +33,7 @@ jobs:
           fetch-depth: 0
 
       - name: GitHub Dependents Info
-        uses: nvuillam/github-dependents-info@1f9942cfd8b7efcdc6e74591ab9c629c76db2ecf # v4.1.0
+        uses: nvuillam/github-dependents-info@b9b173702b9a7838feddb959a58d6f3cf4e30a22 # v4.2.0
         with:
           repo: ${{ github.repository }}
           outputrepo: ${{ github.repository }}
