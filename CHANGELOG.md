@@ -2,7 +2,10 @@
 
 ## Beta
 
+## [19.0.2] 2026-12-04
+
 - Upgrade [java-caller](https://github.com/nvuillam/node-java-caller) to v7.0.0 (njre v4, tar v8), fixing known vulnerabilities in the bundled `tar` dependency
+- Upgrade the Docker image base to Alpine 3.24.4, and other non-major dependencies
 
 ## [19.0.1] 2026-11-08
 
