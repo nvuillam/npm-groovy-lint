@@ -73,6 +73,28 @@ Any **question**, **problem** or **enhancement request** ? Ask in the [**npm-gro
 | -p<br/> --path          | String  | (DEPRECATED) Directory containing the files to lint<br/> Example: `./path/to/my/groovy/files`                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | -f<br/> --files         | String  | (DEPRECATED) Comma-separated list of Ant-style file patterns specifying files that must be included.<br/> Default: `"**/*.groovy,**/Jenkinsfile,**/*.gradle"`<br/>Examples:<br/> - `"**/Jenkinsfile"`<br/> - `"**/*.groovy"`<br/> - `"**/*.gradle"`<br/> - `"**/mySingleFile.groovy"`                                                                                                                                                                                                                                             |
 
+### Syntax checks when fixing or formatting
+
+`--fix`, `--format`, and `fixErrors()` check each original and final candidate with the bundled Groovy parser. They do not compile the project.
+A failed or unavailable check leaves that file unchanged, omits `updatedSource`, and does not stop other files.
+A rejection sets exit code 1 even with `--failon none`. Neither `--no-parse` nor `--nolintafter` disables the check.
+HTML and XML reports do not apply fixes. On rejection, raw output (including stdin mode) returns only the original source.
+
+For an invalid candidate, the tool tries to retain an exact copy in a private temporary file and prints its path in text reports.
+In JSON, the `NglFixValidationError` diagnostic exposes `fixValidation.stage`, `reason`, and optional one-based `line` and `column` for that stage.
+`fixValidation.candidatePath` is present only if the copy was saved.
+
+For a rejected candidate, the diagnostic identifies the original file without pointing to a line in that file.
+JSON uses `line: 0` on the diagnostic and reports any candidate coordinates in `fixValidation.line` and `fixValidation.column`.
+SARIF omits `physicalLocation.region`. The message includes any candidate coordinates even if the tool cannot save the copy.
+
+In server mode, syntax checks send file paths and content hashes, not Groovy source text.
+With `--serverhost`, the server must be able to read the original and the client's private temporary files at the same paths.
+Sharing only the project directory is not enough for changed candidates, stdin, or editor buffers.
+If the server cannot read the expected content, or a file exceeds 50 MiB, that file remains unchanged.
+If a running daemon lacks path verification, the client uses the bundled local Java verifier without uploading source or restarting the daemon.
+With `--noserver`, lint and verification run locally. The verifier reads the same paths and checks the same hashes as in server mode.
+
 ### Example calls
 
 - Lint a file
