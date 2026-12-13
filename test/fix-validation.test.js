@@ -1,9 +1,44 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { CodeNarcCaller } from "../lib/codenarc-caller.js";
+import NpmGroovyLint from "../lib/groovy-lint.js";
+import { startSyntaxServer } from "./helpers/syntax-verifier.js";
+
+const cli = fileURLToPath(new URL("../lib/index.js", import.meta.url));
+const brokenOriginal = "// CRLF input\r\ndef value = )\r\n";
+const withSemicolon = "println 'ok';" + os.EOL;
+const withoutSemicolon = "println 'ok'" + os.EOL;
+const original = ["class Sample {", "void runTask() {", "    if (a == 2)", "      x = 1", "  }", "}", ""].join(os.EOL);
+const firstPass = ["class Sample {", "void runTask() {", "    if (a == 2) {", "      x = 1", "    }", "  }", "}", ""].join(os.EOL);
+const secondPass = firstPass.replace("void runTask", "  void runTask");
+
+function rejection(entry) {
+    assert(!Object.hasOwn(entry, "updatedSource"));
+    assert(entry.errors.every(({ fixed }) => fixed !== true));
+    const diagnostics = entry.errors.filter(({ rule }) => rule === "NglFixValidationError");
+    assert.equal(diagnostics.length, 1);
+    const [diagnostic] = diagnostics;
+    assert.equal(diagnostic.severity, "error");
+    assert(!Object.hasOwn(diagnostic, "range"));
+    return diagnostic;
+}
+
+function assertNoFixes({ summary }) {
+    assert.equal(summary.totalFixedNumber, 0);
+    assert.deepEqual(summary.fixedRules, {});
+}
+
+function rejectedRun({ status, outputString, lintResult }, file) {
+    assert.equal(status, 1);
+    assert.equal(outputString, "");
+    assertNoFixes(lintResult);
+    return rejection(lintResult.files[file]);
+}
 
 const tmpVars = ["TMPDIR", "TMP", "TEMP"];
 
@@ -149,5 +184,536 @@ describe("Fix validation transport contract", function () {
         assert.deepEqual(stdin, { sources: [{ id, name, path: file, sha256: createHash("sha256").update(text).digest("hex") }] });
         assert(!fs.existsSync(file));
         assert.deepEqual(verdicts.get(id), { status: "valid", line: undefined, column: undefined });
+    });
+});
+
+describe("Fix validation public entry points", function () {
+    let root;
+    let tmp;
+    let server;
+    const priorTmp = new Map();
+
+    before(async function () {
+        root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ngl-validation-test-")));
+        for (const key of tmpVars) priorTmp.set(key, process.env[key]);
+        server = await startSyntaxServer(root);
+    });
+
+    beforeEach(function () {
+        tmp = fs.mkdtempSync(path.join(root, "tmp-"));
+        setTmp(tmp);
+    });
+
+    after(async function () {
+        try {
+            await server?.stop();
+        } finally {
+            restoreTmp(priorTmp);
+            if (root) fs.rmSync(root, { force: true, recursive: true });
+        }
+    });
+
+    function newLinter(overrides) {
+        return new NpmGroovyLint({
+            path: root,
+            output: "none",
+            loglevel: "info",
+            failon: "none",
+            parse: false,
+            insight: false,
+            nolintafter: true,
+            serverport: server.port,
+            rules: { IfStatementBraces: { severity: "warning" }, Indentation: { spacesPerIndentLevel: 2 } },
+            ...overrides,
+        }, { parseOptions: false });
+    }
+
+    function assertNoStagedFiles() {
+        assert.deepEqual(fs.readdirSync(tmp, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()), []);
+    }
+
+    it("reports an invalid original even when CodeNarc finds no fixable violations", async function () {
+        const file = path.join(root, "Original.groovy");
+        fs.writeFileSync(file, brokenOriginal);
+        const instance = await newLinter({ files: path.basename(file), fix: true }).run();
+        const err = rejectedRun(instance, file);
+        assert.equal(err.line, 2);
+        assert.deepEqual(err.fixValidation, { stage: "original", reason: "syntax_error", line: 2, column: 13 });
+        assert.equal(fs.readFileSync(file, "utf8"), brokenOriginal);
+        assert.deepEqual(fs.readdirSync(tmp, { recursive: true }), []);
+    });
+
+    it("returns the original bytes and no diagnostics on stdin rejection", function () {
+        const { error, status, stdout, stderr } = spawnSync(process.execPath, [
+            cli, "--format", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--serverport", String(server.port), "-",
+        ], { cwd: root, input: brokenOriginal, encoding: "utf8", timeout: 120000 });
+        assert.ifError(error);
+        assert.equal(status, 1);
+        assert.equal(stdout, brokenOriginal);
+        assert.equal(stderr, "");
+        assertNoStagedFiles();
+    });
+
+    it("preserves the trailing stdout newline on successful stdin formatting", function () {
+        const { error, status, stdout, stderr } = spawnSync(process.execPath, [
+            cli, "--format", "--nolintafter", "--no-insight", "--serverport", String(server.port), "--rulesets", "UnnecessarySemicolon", "-",
+        ], { cwd: root, input: "println 'ok';\n", encoding: "utf8", timeout: 120000 });
+        assert.ifError(error);
+        assert.equal(status, 0);
+        assert.equal(stdout, withoutSemicolon + "\n");
+        assert.equal(stderr, "");
+        assertNoStagedFiles();
+    });
+
+    for (const noserver of [false, true]) {
+        it(`uses canonical file identity and honors whitespace-padded exclusions (${noserver ? "--noserver" : "server"})`, function () {
+            const project = path.join(root, noserver ? "links-direct" : "links-server");
+            fs.mkdirSync(path.join(project, "dir"), { recursive: true });
+            const actual = path.join(project, "Actual.groovy");
+            const alias = path.join(project, "Alias.groovy");
+            const skippedAlias = path.join(project, "dir", "Skip.groovy");
+            const excluded = [path.join(project, "dir", "Invalid.groovy"), path.join(project, "Other.groovy")];
+            fs.writeFileSync(actual, withSemicolon);
+            for (const file of excluded) fs.writeFileSync(file, brokenOriginal);
+            fs.symlinkSync("Actual.groovy", alias, "file");
+            fs.symlinkSync("Invalid.groovy", skippedAlias, "file");
+            const transport = noserver ? ["--noserver"] : ["--serverport", String(server.port)];
+            const { error, status, stdout, stderr } = spawnSync(process.execPath, [
+                cli, "--fix", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--output", "json",
+                ...transport, "--rulesets", "UnnecessarySemicolon", "--ignorepattern", "dir/Skip.groovy, Other.groovy",
+                "Alias.groovy", "dir/Skip.groovy", "Other.groovy",
+            ], { cwd: project, encoding: "utf8", timeout: 120000 });
+            assert.ifError(error);
+            assert.equal(stderr, "");
+            assert.equal(status, 0, stdout);
+            assert.equal(fs.readFileSync(actual, "utf8"), withoutSemicolon, stdout);
+            assert.equal(fs.readlinkSync(alias), "Actual.groovy");
+            assert.equal(fs.readlinkSync(skippedAlias), "Invalid.groovy");
+            for (const file of excluded) assert.equal(fs.readFileSync(file, "utf8"), brokenOriginal);
+            const { files, summary } = JSON.parse(stdout);
+            assert.deepEqual(Object.keys(files), [actual]);
+            assert.equal(files[actual].updatedSource, withoutSemicolon);
+            assert.equal(summary.totalFilesLinted, 1);
+            assert.equal(summary.totalFoundNumber, 1);
+            assert.equal(summary.totalFixedNumber, 1);
+            assert.equal(summary.totalRemainingNumber, 0);
+            assert.deepEqual(summary.fixedRules, { UnnecessarySemicolon: 1 });
+            assertNoStagedFiles();
+        });
+    }
+
+    it("preserves directory matches through symlinks to both internal and external sources", async function () {
+        const project = fs.mkdtempSync(path.join(root, "scan-links-"));
+        const links = new Map([
+            [path.join(project, "Alias.groovy"), path.join(root, "External.groovy")],
+            [path.join(project, "Local.groovy"), path.join(project, "Internal.txt")],
+        ]);
+        for (const [alias, target] of links) {
+            fs.writeFileSync(target, withSemicolon);
+            fs.symlinkSync(target, alias, "file");
+        }
+        const instance = await newLinter({ path: project, files: "**/*.groovy", fix: true, rulesets: "UnnecessarySemicolon", rules: {} }).run();
+        assert.equal(instance.status, 0);
+        assert.equal(instance.outputString, "");
+        assert.equal(instance.lintResult.summary.totalFilesLinted, 2);
+        assert.equal(instance.lintResult.summary.totalFixedNumber, 2);
+        assert.deepEqual(instance.fileList.toSorted(), [...links.keys()]);
+        assert.deepEqual(Object.keys(instance.lintResult.files).sort(), [...links.keys()]);
+        for (const [alias, target] of links) {
+            assert.equal(instance.lintResult.files[alias].updatedSource, withoutSemicolon);
+            assert.equal(fs.readFileSync(target, "utf8"), withoutSemicolon);
+            assert.equal(fs.readlinkSync(alias), target);
+        }
+    });
+
+    it("publishes writable siblings before reporting a file write error", async function () {
+        const project = fs.mkdtempSync(path.join(root, "write-error-"));
+        const files = ["A.groovy", "B.groovy", "C.groovy"].map((name) => path.join(project, name));
+        const [unwritable, writable, rejected] = files;
+        for (const file of files) fs.writeFileSync(file, withSemicolon);
+        const error = Object.assign(new Error("Permission denied"), { code: "EACCES", path: unwritable });
+        const restore = interceptSyntax((sources) => sources.map(({ id, text }) => ({
+            id,
+            status: id === rejected && text === withoutSemicolon ? "unavailable" : "valid",
+        })));
+        const write = fs.promises.writeFile;
+        fs.promises.writeFile = async (file, ...args) => {
+            if (file === unwritable) throw error;
+            return write(file, ...args);
+        };
+        try {
+            const linter = newLinter({ _: files, path: project, fix: true, rulesets: "UnnecessarySemicolon", rules: {} });
+            await assert.rejects(linter.run(), (actual) => actual === error);
+            assert.equal(fs.readFileSync(unwritable, "utf8"), withSemicolon);
+            assert.equal(fs.readFileSync(writable, "utf8"), withoutSemicolon);
+            assert.equal(fs.readFileSync(rejected, "utf8"), withSemicolon);
+            const failed = linter.lintResult.files[unwritable];
+            const saved = linter.lintResult.files[writable];
+            assert(!Object.hasOwn(failed, "updatedSource"));
+            assert.notEqual(failed.errors[0].fixed, true);
+            assert.equal(saved.updatedSource, withoutSemicolon);
+            assert.equal(saved.errors[0].fixed, true);
+            assert.deepEqual(linter.fixer.fixedErrorsIds, [saved.errors[0].id]);
+            const err = rejection(linter.lintResult.files[rejected]);
+            assert.deepEqual(err.fixValidation, { stage: "candidate", reason: "unavailable" });
+        } finally {
+            fs.promises.writeFile = write;
+            restore();
+        }
+    });
+
+    it("refreshes diagnostics when fixErrors has no IDs and makes no changes", async function () {
+        const file = path.join(root, "Refresh.groovy");
+        fs.writeFileSync(file, withSemicolon);
+        const instance = await newLinter({ _: [file], rulesets: "UnnecessarySemicolon", rules: {}, fixrules: "IfStatementBraces" }).run();
+        assert.equal(instance.lintResult.files[file].errors[0].rule, "UnnecessarySemicolon");
+        fs.writeFileSync(file, withoutSemicolon);
+        await instance.fixErrors(undefined, { nolintafter: false });
+        assert.equal(instance.status, 0);
+        assert.equal(instance.outputString, "");
+        assertNoFixes(instance.lintResult);
+        assert.deepEqual(instance.lintResult.files[file].errors, []);
+        assert.equal(instance.lintResult.summary.totalRemainingNumber, 0);
+        assert.equal(fs.readFileSync(file, "utf8"), withoutSemicolon);
+    });
+
+    it("validates only the files owning the requested API error IDs", async function () {
+        const project = path.join(root, "targeted");
+        fs.mkdirSync(project);
+        const file = path.join(project, "A.groovy");
+        const unrelated = path.join(project, "Unrelated.groovy");
+        fs.writeFileSync(file, withSemicolon);
+        fs.writeFileSync(unrelated, brokenOriginal);
+        const instance = await newLinter({ path: project, files: "*.groovy", rules: { UnnecessarySemicolon: { severity: "info" } } }).run();
+        assert.equal(instance.status, 0);
+        const originalUnrelated = structuredClone(instance.lintResult.files[unrelated]);
+        const { id } = instance.lintResult.files[file].errors.find(({ rule }) => rule === "UnnecessarySemicolon");
+        await instance.fixErrors([id], { nolintafter: true });
+        assert.equal(instance.status, 0, JSON.stringify(instance.lintResult));
+        assert.equal(instance.outputString, "");
+        assert.equal(fs.readFileSync(file, "utf8"), withoutSemicolon);
+        assert.equal(instance.lintResult.files[file].updatedSource, withoutSemicolon);
+        assert.equal(fs.readFileSync(unrelated, "utf8"), brokenOriginal);
+        assert.deepEqual(instance.lintResult.files[unrelated], originalUnrelated);
+        assert.equal(instance.lintResult.summary.totalFoundNumber, 1);
+        assert.equal(instance.lintResult.summary.totalFixedNumber, 1);
+        assert.equal(instance.lintResult.summary.totalRemainingNumber, 0);
+        assert.deepEqual(instance.lintResult.summary.fixedRules, { UnnecessarySemicolon: 1 });
+        assertNoStagedFiles();
+    });
+
+    for (const retarget of [false, true]) {
+        it(`rejects a selected ID when its link is ${retarget ? "retargeted" : "removed"} after lint`, async function () {
+            const project = fs.mkdtempSync(path.join(root, "link-"));
+            const [file, alias, peer] = ["Actual", "Alias", "Other"].map((name) => path.join(project, `${name}.groovy`));
+            fs.writeFileSync(file, withSemicolon);
+            fs.writeFileSync(peer, withSemicolon);
+            fs.symlinkSync(path.basename(file), alias, "file");
+            const instance = await newLinter({ _: [alias], path: project, rulesets: "UnnecessarySemicolon", rules: {} }).run();
+            const { id } = instance.lintResult.files[file].errors[0];
+            fs.unlinkSync(alias);
+            if (retarget) fs.symlinkSync(path.basename(peer), alias, "file");
+            await instance.fixErrors([id], { nolintafter: true });
+            assert.deepEqual(rejectedRun(instance, file).fixValidation, { stage: "original", reason: "unavailable" });
+            assert.equal(fs.readFileSync(file, "utf8"), withSemicolon);
+            assert.equal(fs.readFileSync(peer, "utf8"), withSemicolon);
+            assertNoStagedFiles();
+        });
+    }
+
+    for (const missing of [true, false]) {
+        it(`rejects ${missing ? "a missing selected file" : "malformed UTF-8"} without fixing its explicit peer`, async function () {
+            const project = fs.mkdtempSync(path.join(root, "unavailable-"));
+            const files = ["A.groovy", "B.groovy"].map((name) => path.join(project, name));
+            const [file, peer] = files;
+            for (const name of files) fs.writeFileSync(name, withSemicolon);
+            const instance = await newLinter({ _: files, path: project, rulesets: "UnnecessarySemicolon", rules: {} }).run();
+            const untouched = structuredClone(instance.lintResult.files[peer]);
+            const bytes = Buffer.concat([Buffer.from(withSemicolon + "// "), Buffer.from([0xff])]);
+            if (missing) fs.unlinkSync(file);
+            else fs.writeFileSync(file, bytes);
+            await instance.fixErrors([instance.lintResult.files[file].errors[0].id], { nolintafter: true });
+            assert.deepEqual(rejectedRun(instance, file).fixValidation, { stage: "original", reason: "unavailable" });
+            if (missing) assert(!fs.existsSync(file));
+            else assert.deepEqual(fs.readFileSync(file), bytes);
+            assert.deepEqual(instance.lintResult.files[peer], untouched);
+            assert.equal(fs.readFileSync(peer, "utf8"), withSemicolon);
+            assertNoStagedFiles();
+        });
+    }
+
+    it("keeps fixed and rejected IDs distinct from active peers after control lint", async function () {
+        const project = fs.mkdtempSync(path.join(root, "control-ids-"));
+        const [fixedFile, active, rejectedFile, peerFile] = ["A", "B", "C", "D"].map((name) => path.join(project, `${name}.groovy`));
+        const peer = 'String str = "lelamanul"' + os.EOL;
+        for (const file of [fixedFile, active]) fs.writeFileSync(file, withSemicolon);
+        fs.writeFileSync(rejectedFile, original);
+        fs.writeFileSync(peerFile, peer);
+        const linter = await newLinter({
+            path: project, files: "*.groovy", rules: {},
+            rulesets: "UnnecessarySemicolon,IfStatementBraces,UnnecessaryGString", nolintafter: false,
+        }).run();
+        const errorId = (file, rule) => linter.lintResult.files[file].errors.find((err) => err.rule === rule).id;
+        const restore = interceptSyntax((sources) => sources.map(({ id, text }) => ({ id, status: id === rejectedFile && text !== original ? "unavailable" : "valid" })));
+        try {
+            await linter.fixErrors([errorId(fixedFile, "UnnecessarySemicolon"), errorId(rejectedFile, "IfStatementBraces")]);
+            const rejected = errorId(rejectedFile, "IfStatementBraces");
+            const other = errorId(peerFile, "UnnecessaryGString");
+            await linter.fixErrors([rejected], { nolintafter: true });
+            assert.equal(fs.readFileSync(peerFile, "utf8"), peer);
+            assert.notEqual(rejected, other);
+            assert.equal(fs.readFileSync(rejectedFile, "utf8"), original);
+            assert.equal(fs.readFileSync(fixedFile, "utf8"), withoutSemicolon);
+            const fixed = structuredClone(linter.lintResult.files[fixedFile]);
+            fs.unlinkSync(fixedFile);
+            await linter.fixErrors([errorId(active, "UnnecessarySemicolon")], { nolintafter: true });
+            assert.deepEqual(linter.lintResult.files[fixedFile], fixed);
+            assert.equal(fs.readFileSync(active, "utf8"), withoutSemicolon);
+            assert(!fs.existsSync(fixedFile));
+        } finally {
+            restore();
+        }
+    });
+
+    it("keeps CodeNarc XML output report-only even when --fix is present", function () {
+        const project = path.join(root, "report-only");
+        fs.mkdirSync(project);
+        const valid = path.join(project, "Valid.groovy");
+        const invalid = path.join(project, "Invalid.groovy");
+        fs.writeFileSync(valid, withSemicolon);
+        fs.writeFileSync(invalid, brokenOriginal);
+        const { error, status, stdout, stderr } = spawnSync(process.execPath, [
+            cli, "--fix", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--output", "xml",
+            "--serverport", String(server.port), "--rulesets", "UnnecessarySemicolon", "Valid.groovy", "Invalid.groovy",
+        ], { cwd: project, encoding: "utf8", timeout: 120000 });
+        assert.ifError(error);
+        assert.equal(stderr, "");
+        assert.equal(stdout, "");
+        assert.equal(status, 0);
+        assert.match(fs.readFileSync(path.join(root, "xml"), "utf8"), /UnnecessarySemicolon/);
+        assert.equal(fs.readFileSync(valid, "utf8"), withSemicolon);
+        assert.equal(fs.readFileSync(invalid, "utf8"), brokenOriginal);
+        assertNoStagedFiles();
+    });
+
+    for (const mode of ["full fix", "fixErrors with IDs", "fixErrors without IDs"]) {
+        it(`rejects an unavailable final candidate in ${mode}`, async function () {
+            const full = mode === "full fix";
+            const name = "nested/Selected.groovy";
+            const file = path.join(root, name);
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, original);
+            const instance = newLinter({ files: name, fix: full, fixrules: "IfStatementBraces" });
+            let ids;
+            if (!full) {
+                await instance.run();
+                assert.equal(instance.status, 0);
+                if (mode === "fixErrors with IDs") ids = [instance.lintResult.files[file].errors.find(({ rule }) => rule === "IfStatementBraces").id];
+            }
+            const checked = [];
+            const observedOriginals = [];
+            const restore = interceptSyntax((sources) => {
+                checked.push(...sources);
+                observedOriginals.push(fs.readFileSync(file, "utf8"));
+                return sources.map(({ id, text }) => ({ id, status: text === original ? "valid" : "unavailable" }));
+            });
+            try {
+                if (full) await instance.run();
+                else await instance.fixErrors(ids, { nolintafter: true });
+            } finally {
+                restore();
+            }
+            assert.deepEqual(checked.map(({ name, text }) => [name, text]), [[name, original], [name, full ? secondPass : firstPass]]);
+            assert.deepEqual(observedOriginals, [original, original]);
+            const err = rejectedRun(instance, file);
+            assert.equal(err.line, 0);
+            assert.deepEqual(err.fixValidation, { stage: "candidate", reason: "unavailable" });
+            assert.equal(fs.readFileSync(file, "utf8"), original);
+            assertNoStagedFiles();
+        });
+    }
+
+    async function lintRejectedCandidate(file, { output, failSave }) {
+        fs.writeFileSync(file, withSemicolon);
+        const restore = interceptSyntax((sources) => sources.map(({ id, text, path: staged }) => {
+            if (text === withSemicolon) return { id, status: "valid" };
+            if (failSave) {
+                fs.unlinkSync(staged); // The verifier saw these bytes, but the diagnostic copy is gone.
+                setTmp(file); // An existing regular file is not a temporary directory.
+            }
+            return { id, status: "syntax_error", line: 1, column: 3 };
+        }));
+        try {
+            return await newLinter({ files: path.basename(file), fix: true, output, rules: { UnnecessarySemicolon: { severity: "info" } } }).run();
+        } finally {
+            setTmp(tmp);
+            restore();
+        }
+    }
+
+    it("keeps a syntax rejection when the temporary candidate cannot be saved", async function () {
+        const file = path.join(root, "KeepOriginal.groovy");
+        const instance = await lintRejectedCandidate(file, { output: "none", failSave: true });
+        const err = rejectedRun(instance, file);
+        assert.equal(err.line, 0);
+        assert.deepEqual(err.fixValidation, { stage: "candidate", reason: "syntax_error", line: 1, column: 3 });
+        assert.equal(err.msg, "Invalid Groovy syntax in the candidate source (line 1, column 3). The original source is unchanged. Could not save the rejected candidate to a temporary file.");
+        assert.equal(fs.readFileSync(file, "utf8"), withSemicolon);
+        assertNoStagedFiles();
+    });
+
+    for (const failSave of [false, true]) {
+        it(`reports a candidate rejection at file level in SARIF ${failSave ? "without" : "with"} a saved copy`, async function () {
+            const file = path.join(root, "Rejected.groovy");
+            const { status, lintResult, outputString } = await lintRejectedCandidate(file, { output: "sarif", failSave });
+            assert.equal(status, 1);
+            assertNoFixes(lintResult);
+            assert.equal(fs.readFileSync(file, "utf8"), withSemicolon);
+            const err = rejection(lintResult.files[file]);
+            if (failSave) assert(!Object.hasOwn(err.fixValidation, "candidatePath"));
+            else assert.equal(fs.readFileSync(err.fixValidation.candidatePath, "utf8"), withoutSemicolon);
+
+            const [run] = JSON.parse(outputString).runs;
+            const results = run.results.filter(({ ruleId }) => ruleId === "NglFixValidationError");
+            assert.equal(results.length, 1);
+            const [result] = results;
+            assert.match(result.message.text, /Invalid Groovy syntax in the candidate source \(line 1, column 3\)/);
+            assert.equal(result.locations.length, 1);
+            const { physicalLocation } = result.locations[0];
+            assert.equal(physicalLocation.artifactLocation.uri, path.relative(process.cwd(), file));
+            assert(!Object.hasOwn(physicalLocation, "region"));
+        });
+    }
+
+    it("keeps editor changes made while the candidate is verified", async function () {
+        const file = path.join(root, "Edited.groovy");
+        fs.writeFileSync(file, original);
+        const edited = original.replace("x = 1", "x = 9");
+        const restore = interceptSyntax((sources) => {
+            if (sources[0].text === secondPass) fs.writeFileSync(file, edited);
+            return sources.map(({ id }) => ({ id, status: "valid" }));
+        });
+        try {
+            const instance = await newLinter({ files: path.basename(file), fix: true, fixrules: "IfStatementBraces" }).run();
+            assert.equal(fs.readFileSync(file, "utf8"), edited);
+            const err = rejectedRun(instance, file);
+            assert.deepEqual(err.fixValidation, { stage: "candidate", reason: "unavailable" });
+            assert.equal(err.msg, "Could not save fixes because the file changed or could not be read. No fixes were written.");
+            assert.deepEqual(fs.readdirSync(tmp, { recursive: true }), []);
+        } finally {
+            restore();
+        }
+    });
+
+    it("validates a replacement source under its selected disk identity and saves there", async function () {
+        const file = path.join(root, "Replacement.groovy");
+        fs.writeFileSync(file, original);
+        const instance = await newLinter({ files: path.basename(file) }).run();
+        const { id } = instance.lintResult.files[file].errors.find(({ rule }) => rule === "IfStatementBraces");
+        const source = original.replace("x = 1", "x = 2");
+        const expected = ["class Sample {", "void runTask() {", "    if (a == 2) {", "      x = 2", "    }", "}", "}", ""].join(os.EOL);
+        const checked = [];
+        const restore = interceptSyntax((sources) => {
+            checked.push(...sources.map(({ id, text }) => [id, text]));
+            return sources.map(({ id }) => ({ id, status: "valid" }));
+        });
+        try {
+            await instance.fixErrors([id], { source, nolintafter: true });
+        } finally {
+            restore();
+        }
+        assert.deepEqual(checked, [
+            [file, source],
+            [file, expected],
+        ]);
+        assert.equal(fs.readFileSync(file, "utf8"), expected);
+        assert.deepEqual(Object.keys(instance.lintResult.files), [file]);
+        assert.equal(instance.lintResult.files[file].updatedSource, expected);
+        assert.deepEqual(instance.lintResult.summary.fixedRules, { IfStatementBraces: 1 });
+        assert.equal(instance.status, 0);
+        assert.equal(instance.outputString, "");
+    });
+
+    it("retries on the same instance and clears only reattempted validation diagnostics", async function () {
+        const files = ["RetryA.groovy", "RetryB.groovy"].map((name) => path.join(root, name));
+        for (const file of files) fs.writeFileSync(file, original);
+        const instance = await newLinter({ files: "Retry*.groovy", fixrules: "IfStatementBraces" }).run();
+        const ids = files.map((file) => instance.lintResult.files[file].errors.find(({ rule }) => rule === "IfStatementBraces").id);
+        const restore = interceptSyntax((sources) => sources.map(({ id }) => ({ id, status: "unavailable" })));
+        try {
+            await instance.fixErrors(ids, { nolintafter: true });
+            await instance.fixErrors([ids[0]], { nolintafter: true });
+        } finally {
+            restore();
+        }
+        assert.equal(instance.status, 1);
+        assertNoFixes(instance.lintResult);
+        for (const file of files) {
+            assert.deepEqual(rejection(instance.lintResult.files[file]).fixValidation, { stage: "original", reason: "unavailable" });
+        }
+        const untouched = structuredClone(instance.lintResult.files[files[1]]);
+        await instance.fixErrors([ids[0]], { nolintafter: true });
+        assert.deepEqual(instance.lintResult.files[files[1]], untouched);
+        assert.equal(fs.readFileSync(files[1], "utf8"), original);
+        assert.equal(instance.status, 1);
+        await instance.fixErrors([ids[1]], { nolintafter: true });
+        assert.equal(instance.status, 0);
+        assert.equal(instance.outputString, "");
+        assert.deepEqual(instance.lintResult.summary.fixedRules, { IfStatementBraces: 2 });
+        for (const file of files) {
+            assert.equal(fs.readFileSync(file, "utf8"), firstPass);
+            assert(instance.lintResult.files[file].errors.every(({ fixValidation }) => !fixValidation));
+        }
+    });
+
+    it("isolates a failed staging write from triggered and single-pass peers", async function () {
+        const project = fs.mkdtempSync(path.join(root, "stage-"));
+        const [failed, triggered, simple] = ["Failed.groovy", "Triggered.groovy", "Simple.groovy"].map((name) => path.join(project, name));
+        for (const file of [failed, triggered]) fs.writeFileSync(file, original);
+        fs.writeFileSync(simple, withSemicolon);
+        const realFetch = globalThis.fetch;
+        const passes = [];
+        globalThis.fetch = (url, opts) => {
+            if (String(url).endsWith("/request")) passes.push(JSON.parse(opts.body).fileList);
+            return realFetch(url, opts);
+        };
+        const write = fs.promises.writeFile;
+        fs.promises.writeFile = async (file, ...args) => {
+            if (file !== failed && path.basename(file) === "Failed.groovy") {
+                await write(file, "class Sample {");
+                throw new Error("Cannot stage file");
+            }
+            return write(file, ...args);
+        };
+        try {
+            const instance = await newLinter({
+                path: project, files: "*.groovy", fix: true, fixrules: "IfStatementBraces,UnnecessarySemicolon",
+                rules: { IfStatementBraces: {}, UnnecessarySemicolon: {}, Indentation: { spacesPerIndentLevel: 2 } },
+            }).run();
+            assert.equal(instance.status, 1);
+            assert.equal(instance.outputString, "");
+            assert.deepEqual(passes[1]?.map((file) => path.basename(file)), ["Triggered.groovy"]);
+            assert.deepEqual(rejection(instance.lintResult.files[failed]).fixValidation, { stage: "candidate", reason: "unavailable" });
+            assert.deepEqual(instance.lintResult.summary.fixedRules, { IfStatementBraces: 1, UnnecessarySemicolon: 1 });
+            assert.equal(fs.readFileSync(failed, "utf8"), original);
+            assert.equal(fs.readFileSync(triggered, "utf8"), secondPass);
+            assert.equal(fs.readFileSync(simple, "utf8"), withoutSemicolon);
+            assertNoStagedFiles();
+        } finally {
+            globalThis.fetch = realFetch;
+            fs.promises.writeFile = write;
+        }
+    });
+
+    it("still applies triggered indentation with the original rule configuration", async function () {
+        const file = path.join(root, "Accepted.groovy");
+        fs.writeFileSync(file, original);
+        const instance = await newLinter({ files: path.basename(file), fix: true, fixrules: "IfStatementBraces" }).run();
+        assert.equal(instance.status, 0);
+        assert.equal(instance.outputString, "");
+        assert.equal(fs.readFileSync(file, "utf8"), secondPass);
+        assert.equal(instance.lintResult.files[file].updatedSource, secondPass);
+        assert.equal(instance.lintResult.summary.fixedRules.IfStatementBraces, 1);
+        assert(instance.lintResult.files[file].errors.every(({ fixValidation }) => fixValidation === undefined));
     });
 });
