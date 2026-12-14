@@ -6,6 +6,25 @@ import os from "os";
 import * as path from "path";
 import { beforeEachTestCase, copyFilesInTmpDir, checkCodeNarcCallsCounter, SAMPLE_FILE_BIG_PATH, SAMPLE_FILE_SMALL_PATH } from "./helpers/common.js";
 
+function assertRejectedOriginals(linter, tmpDir, checkLocations = false) {
+    const expected = { "GtOutboundServer.groovy": [64, 12], "WithParseError.groovy": [3, 20], "test/groovy-bad.groovy": [8, 1] };
+    const rejected = [];
+    for (const [file, { errors, updatedSource }] of Object.entries(linter.lintResult.files)) {
+        const diagnostics = errors.filter(({ rule }) => rule === "NglFixValidationError");
+        if (!diagnostics.length) continue;
+        const relative = path.relative(tmpDir, file).split(path.sep).join("/");
+        rejected.push(relative);
+        assert.strictEqual(updatedSource, undefined);
+        assert(errors.every(({ fixed }) => fixed !== true), file);
+        assert.deepStrictEqual(fs.readFileSync(file), fs.readFileSync(path.join("lib/example", relative)));
+        if (checkLocations) {
+            const [line, column] = expected[relative];
+            assert.deepStrictEqual(diagnostics.map(d => d.fixValidation), [{ stage: "original", reason: "syntax_error", line, column }]);
+        }
+    }
+    assert.deepStrictEqual(rejected.sort(), Object.keys(expected).sort());
+}
+
 describe("Lint & fix with API", function () {
     beforeEach(beforeEachTestCase);
 
@@ -218,8 +237,10 @@ describe("Lint & fix with API", function () {
             // "IndentationComments",
             // "FileEndsWithoutNewline" // ok
         ];
-        const tmpDir = await copyFilesInTmpDir();
+        const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ngl-fixrules-")));
+        const logFile = path.join(tmpDir, "npm-groovy-fix-log-should-fix-only-some-errors.txt");
         try {
+            fs.cpSync("lib/example", tmpDir, { recursive: true });
             const linter = await new NpmGroovyLint(
                 [
                     process.execPath,
@@ -231,7 +252,7 @@ describe("Lint & fix with API", function () {
                     fixRules.join(","),
                     "--nolintafter",
                     "--output",
-                    '"npm-groovy-fix-log-should-fix-only-some-errors.txt"',
+                    logFile,
                     "--failon",
                     "none",
                     "--no-insight",
@@ -240,21 +261,23 @@ describe("Lint & fix with API", function () {
                 {},
             ).run();
 
-            assert(linter.status === 0);
+            assert.strictEqual(linter.status, 1);
+            assertRejectedOriginals(linter, tmpDir, true);
             assert(linter.lintResult.summary.totalFixedNumber > 0, "Errors have been fixed");
-            assert(fs.existsSync("npm-groovy-fix-log-should-fix-only-some-errors.txt"), "Output txt file produced");
+            assert(fs.existsSync(logFile), "Output txt file produced");
             assert(!linter.outputString.includes("NaN"), "Results does not contain NaN");
             checkCodeNarcCallsCounter(1);
         } finally {
-            fs.rmSync("npm-groovy-fix-log-should-fix-only-some-errors.txt", { recursive: true, force: true });
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     }).timeout(120000);
 
     it("(API:file) should fix all errors except excluded rules", async function () {
         const excludedRules = ["Indentation", "IndentationClosingBraces"];
-        const tmpDir = await copyFilesInTmpDir();
+        const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ngl-fixrules-")));
+        const logFile = path.join(tmpDir, "npm-groovy-fix-log-should-exclude-some-rules.txt");
         try {
+            fs.cpSync("lib/example", tmpDir, { recursive: true });
             const linter = await new NpmGroovyLint(
                 [
                     process.execPath,
@@ -266,7 +289,7 @@ describe("Lint & fix with API", function () {
                     excludedRules.join(","),
                     "--nolintafter",
                     "--output",
-                    '"npm-groovy-fix-log-should-exclude-some-rules.txt"',
+                    logFile,
                     "--failon",
                     "none",
                     "--no-insight",
@@ -275,9 +298,10 @@ describe("Lint & fix with API", function () {
                 {},
             ).run();
 
-            assert(linter.status === 0);
+            assert.strictEqual(linter.status, 1);
+            assertRejectedOriginals(linter, tmpDir);
             assert(linter.lintResult.summary.totalFixedNumber > 0, "Errors have been fixed");
-            assert(fs.existsSync("npm-groovy-fix-log-should-exclude-some-rules.txt"), "Output txt file produced");
+            assert(fs.existsSync(logFile), "Output txt file produced");
             assert(!linter.outputString.includes("NaN"), "Results does not contain NaN");
 
             // Verify excluded rules were not applied
@@ -289,7 +313,6 @@ describe("Lint & fix with API", function () {
 
             checkCodeNarcCallsCounter(1);
         } finally {
-            fs.rmSync("npm-groovy-fix-log-should-exclude-some-rules.txt", { recursive: true, force: true });
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     }).timeout(120000);
