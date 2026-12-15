@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CodeNarcCaller } from "../lib/codenarc-caller.js";
 import NpmGroovyLint from "../lib/groovy-lint.js";
-import { startSyntaxServer } from "./helpers/syntax-verifier.js";
+import { runJar, startSyntaxServer } from "./helpers/syntax-verifier.js";
 
 const cli = fileURLToPath(new URL("../lib/index.js", import.meta.url));
 const brokenOriginal = "// CRLF input\r\ndef value = )\r\n";
@@ -299,6 +299,38 @@ describe("Fix validation public entry points", function () {
             assert.equal(summary.totalRemainingNumber, 0);
             assert.deepEqual(summary.fixedRules, { UnnecessarySemicolon: 1 });
             assertNoStagedFiles();
+        });
+    }
+
+    for (const name of ["OldDir/Child.groovy", "Loop.groovy"]) {
+        it(`preserves file-not-found errors when an explicit path stops resolving: ${name}`, async function () {
+            const project = fs.mkdtempSync(path.join(root, "unresolved-"));
+            const file = path.join(project, name);
+            const peer = path.join(project, "Peer.groovy");
+            const parent = path.join(project, "OldDir");
+            const loop = path.join(project, "Loop.groovy");
+            fs.writeFileSync(peer, withSemicolon);
+            fs.writeFileSync(parent, withSemicolon);
+            fs.symlinkSync("Loop.groovy", loop, "file");
+
+            const codeNarcArgs = [`-basedir=${project}`, "-report=json:stdout"];
+            const fileList = [file, peer];
+            const response = await fetch(`http://127.0.0.1:${server.port}/request`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ codeNarcArgs, fileList, parallelism: 1 }),
+            });
+            const body = await response.json();
+            const direct = await runJar(["--parallelism", "1", ...fileList.flatMap((f) => ["--file", f]), ...codeNarcArgs]);
+            assert.equal(response.status, 404, body.errorMessage);
+            assert.equal(body.exceptionType, "java.io.FileNotFoundException");
+            assert.ok(body.errorMessage.startsWith(file));
+            assert.equal(direct.status, 1);
+            assert.equal(direct.stdout, "");
+            assert.ok(direct.stderr.includes(`AnalyzerException: Unable to find input file: ${name}`), direct.stderr);
+            assert.equal(fs.readFileSync(peer, "utf8"), withSemicolon);
+            assert.equal(fs.readFileSync(parent, "utf8"), withSemicolon);
+            assert.equal(fs.readlinkSync(loop), "Loop.groovy");
         });
     }
 
