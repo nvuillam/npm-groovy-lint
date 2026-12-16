@@ -2,9 +2,25 @@
 import NpmGroovyLint from "../lib/groovy-lint.js";
 import assert from "assert";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import os from "os";
 import * as path from "path";
 import { beforeEachTestCase, copyFilesInTmpDir, checkCodeNarcCallsCounter, SAMPLE_FILE_BIG_PATH, SAMPLE_FILE_SMALL_PATH } from "./helpers/common.js";
+
+describe("Lint without fixes", function () {
+    it("preserves plain stdin stdout with or without syntax validation", function () {
+        for (const flags of [[], ["--validatesyntax"]]) {
+            const result = spawnSync(process.execPath, ["lib/index.js", "--noserver", "--output", "stdout", "--failon", "none", ...flags, "-"], {
+                input: "def x = 1\n",
+                encoding: "utf8",
+            });
+            assert.ifError(result.error);
+            assert.strictEqual(result.status, 0, result.stderr);
+            assert.strictEqual(result.stderr, "");
+            assert.strictEqual(result.stdout, "undefined\n");
+        }
+    });
+});
 
 describe("Lint & fix with API", function () {
     beforeEach(beforeEachTestCase);
