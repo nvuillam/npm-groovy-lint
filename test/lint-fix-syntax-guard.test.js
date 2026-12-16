@@ -100,6 +100,33 @@ function assertJson(stdout, project, candidate) {
 
 describe("Per-file fix syntax guard", function () {
     this.timeout(300000);
+
+    it("returns exact original stdin bytes when direct Java rejects the candidate", function () {
+        const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ngl-stdin-rejection-")));
+        try {
+            fs.writeFileSync(path.join(root, ".groovylintrc.json"), config);
+            const { error, status, stdout, stderr } = spawnSync(process.execPath, [
+                cli, "--fix", "--validatesyntax", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight",
+                "--rulesets", "IfStatementBraces,UnnecessarySemicolon", "--noserver", "-",
+            ], {
+                cwd: root,
+                env: { ...process.env, TMPDIR: root, TMP: root, TEMP: root, NO_COLOR: "1" },
+                input: originalA,
+                encoding: "utf8",
+                timeout: 120000,
+            });
+            assert.ifError(error);
+            assert.equal(status, 1);
+            assert.equal(stdout, originalA);
+            assert.equal(stderr, "");
+            const retained = candidateFiles(root).filter((file) => path.basename(file) !== ".groovylintrc.json");
+            assert.equal(retained.length, 1);
+            assertCandidate(retained[0], root);
+        } finally {
+            fs.rmSync(root, { force: true, recursive: true });
+        }
+    });
+
     for (const noserver of [false, true]) {
         it(`publishes valid files in mixed fix and format batches (${noserver ? "--noserver" : "server"})`, async function () {
             const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ngl-syntax-guard-")));
@@ -123,7 +150,7 @@ describe("Per-file fix syntax guard", function () {
                     const { error, status, stdout, stderr } = spawnSync(
                         process.execPath,
                         [
-                            cli, mode, "--no-parse", "--nolintafter", "--failon", "none", "--no-insight",
+                            cli, mode, "--validatesyntax", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight",
                             "--rulesets", "IfStatementBraces,UnnecessarySemicolon", "--ignorepattern", "excluded/**",
                             "--output", output, ...transport, accepted, excluded, rejected,
                         ],

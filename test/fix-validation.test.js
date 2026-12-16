@@ -222,7 +222,8 @@ describe("Fix validation public entry points", function () {
             parse: false,
             insight: false,
             nolintafter: true,
-            serverport: server.port,
+            serverport: String(server.port),
+            validatesyntax: true,
             rules: { IfStatementBraces: { severity: "warning" }, Indentation: { spacesPerIndentLevel: 2 } },
             ...overrides,
         }, { parseOptions: false });
@@ -232,38 +233,73 @@ describe("Fix validation public entry points", function () {
         assert.deepEqual(fs.readdirSync(tmp, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()), []);
     }
 
-    it("reports an invalid original even when CodeNarc finds no fixable violations", async function () {
+    it("does not verify an unchanged original and keeps normal parsing independent", async function () {
         const file = path.join(root, "Original.groovy");
         fs.writeFileSync(file, brokenOriginal);
-        const instance = await newLinter({ files: path.basename(file), fix: true }).run();
-        const err = rejectedRun(instance, file);
-        assert.equal(err.line, 2);
-        assert.deepEqual(err.fixValidation, { stage: "original", reason: "syntax_error", line: 2, column: 13 });
+        let requests = 0;
+        const restore = interceptSyntax(() => { requests++; return []; });
+        try {
+            for (const [fix, parse, status] of [[true, false, 0], [true, true, 1], [false, true, 1]]) {
+                const instance = await newLinter({ files: path.basename(file), fix, parse, failon: "error" }).run();
+                assert.equal(instance.status, status);
+                assert.equal(instance.outputString, "");
+                assertNoFixes(instance.lintResult);
+                assert.deepEqual(instance.lintResult.files[file]?.errors.map(({ rule }) => rule) ?? [], parse ? ["NglParseError"] : []);
+            }
+        } finally {
+            restore();
+        }
+        assert.equal(requests, 0);
         assert.equal(fs.readFileSync(file, "utf8"), brokenOriginal);
         assert.deepEqual(fs.readdirSync(tmp, { recursive: true }), []);
     });
 
-    it("returns the original bytes and no diagnostics on stdin rejection", function () {
+    it("retains default disk writes without verifier requests or staging", async function () {
+        const file = path.join(root, "Default.groovy");
+        fs.writeFileSync(file, withSemicolon);
+        let requests = 0;
+        const restore = interceptSyntax(() => { requests++; return []; });
+        try {
+            const instance = await newLinter({
+                files: path.basename(file), fix: true, validatesyntax: undefined, rulesets: "UnnecessarySemicolon", rules: {},
+            }).run();
+            assert.equal(instance.status, 0);
+            assert.equal(instance.outputString, "");
+            assert.equal(instance.lintResult.files[file].updatedSource, withoutSemicolon);
+            assert.deepEqual(instance.lintResult.summary.fixedRules, { UnnecessarySemicolon: 1 });
+        } finally {
+            restore();
+        }
+        assert.equal(requests, 0);
+        assert.equal(fs.readFileSync(file, "utf8"), withoutSemicolon);
+        assert.deepEqual(fs.readdirSync(tmp, { recursive: true }), []);
+    });
+
+    it("returns unchanged stdin bytes without a dedicated original syntax check", function () {
         const { error, status, stdout, stderr } = spawnSync(process.execPath, [
-            cli, "--format", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--serverport", String(server.port), "-",
+            cli, "--format", "--validatesyntax", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight",
+            "--serverport", String(server.port), "-",
         ], { cwd: root, input: brokenOriginal, encoding: "utf8", timeout: 120000 });
         assert.ifError(error);
-        assert.equal(status, 1);
+        assert.equal(status, 0);
         assert.equal(stdout, brokenOriginal);
         assert.equal(stderr, "");
         assertNoStagedFiles();
     });
 
-    it("preserves the trailing stdout newline on successful stdin formatting", function () {
-        const { error, status, stdout, stderr } = spawnSync(process.execPath, [
-            cli, "--format", "--nolintafter", "--no-insight", "--serverport", String(server.port), "--rulesets", "UnnecessarySemicolon", "-",
-        ], { cwd: root, input: "println 'ok';\n", encoding: "utf8", timeout: 120000 });
-        assert.ifError(error);
-        assert.equal(status, 0);
-        assert.equal(stdout, withoutSemicolon + "\n");
-        assert.equal(stderr, "");
-        assertNoStagedFiles();
-    });
+    for (const validatesyntax of [false, true]) {
+        it(`returns ${validatesyntax ? "verified bytes exactly" : "the default trailing newline"} on successful stdin formatting`, function () {
+            const { error, status, stdout, stderr } = spawnSync(process.execPath, [
+                cli, "--format", ...(validatesyntax ? ["--validatesyntax"] : []), "--nolintafter", "--no-insight",
+                "--serverport", String(server.port), "--rulesets", "UnnecessarySemicolon", "-",
+            ], { cwd: root, input: "println 'ok';\n", encoding: "utf8", timeout: 120000 });
+            assert.ifError(error);
+            assert.equal(status, 0);
+            assert.equal(stdout, withoutSemicolon + (validatesyntax ? "" : "\n"));
+            assert.equal(stderr, "");
+            assertNoStagedFiles();
+        });
+    }
 
     for (const noserver of [false, true]) {
         it(`uses canonical file identity and honors whitespace-padded exclusions (${noserver ? "--noserver" : "server"})`, function () {
@@ -279,7 +315,7 @@ describe("Fix validation public entry points", function () {
             fs.symlinkSync("Invalid.groovy", skippedAlias, "file");
             const transport = noserver ? ["--noserver"] : ["--serverport", String(server.port)];
             const { error, status, stdout, stderr } = spawnSync(process.execPath, [
-                cli, "--fix", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--output", "json",
+                cli, "--fix", "--validatesyntax", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--output", "json",
                 ...transport, "--rulesets", "UnnecessarySemicolon", "--ignorepattern", "dir/Skip.groovy, Other.groovy",
                 "Alias.groovy", "dir/Skip.groovy", "Other.groovy",
             ], { cwd: project, encoding: "utf8", timeout: 120000 });
@@ -416,11 +452,21 @@ describe("Fix validation public entry points", function () {
         const unrelated = path.join(project, "Unrelated.groovy");
         fs.writeFileSync(file, withSemicolon);
         fs.writeFileSync(unrelated, brokenOriginal);
-        const instance = await newLinter({ path: project, files: "*.groovy", rules: { UnnecessarySemicolon: { severity: "info" } } }).run();
+        const instance = await newLinter({ path: project, files: "*.groovy", rules: { UnnecessarySemicolon: { severity: "info" } }, validatesyntax: false }).run();
         assert.equal(instance.status, 0);
         const originalUnrelated = structuredClone(instance.lintResult.files[unrelated]);
         const { id } = instance.lintResult.files[file].errors.find(({ rule }) => rule === "UnnecessarySemicolon");
-        await instance.fixErrors([id], { nolintafter: true });
+        const checked = [];
+        const restore = interceptSyntax((sources) => {
+            checked.push(...sources.map(({ id, text }) => [id, text]));
+            return sources.map(({ id }) => ({ id, status: "valid" }));
+        });
+        try {
+            await instance.fixErrors([id], { nolintafter: true, validatesyntax: true });
+        } finally {
+            restore();
+        }
+        assert.deepEqual(checked, [[file, withoutSemicolon]]);
         assert.equal(instance.status, 0, JSON.stringify(instance.lintResult));
         assert.equal(instance.outputString, "");
         assert.equal(fs.readFileSync(file, "utf8"), withoutSemicolon);
@@ -446,7 +492,7 @@ describe("Fix validation public entry points", function () {
             fs.unlinkSync(alias);
             if (retarget) fs.symlinkSync(path.basename(peer), alias, "file");
             await instance.fixErrors([id], { nolintafter: true });
-            assert.deepEqual(rejectedRun(instance, file).fixValidation, { stage: "original", reason: "unavailable" });
+            assert.deepEqual(rejectedRun(instance, file).fixValidation, { stage: "candidate", reason: "unavailable" });
             assert.equal(fs.readFileSync(file, "utf8"), withSemicolon);
             assert.equal(fs.readFileSync(peer, "utf8"), withSemicolon);
             assertNoStagedFiles();
@@ -465,7 +511,7 @@ describe("Fix validation public entry points", function () {
             if (missing) fs.unlinkSync(file);
             else fs.writeFileSync(file, bytes);
             await instance.fixErrors([instance.lintResult.files[file].errors[0].id], { nolintafter: true });
-            assert.deepEqual(rejectedRun(instance, file).fixValidation, { stage: "original", reason: "unavailable" });
+            assert.deepEqual(rejectedRun(instance, file).fixValidation, { stage: "candidate", reason: "unavailable" });
             if (missing) assert(!fs.existsSync(file));
             else assert.deepEqual(fs.readFileSync(file), bytes);
             assert.deepEqual(instance.lintResult.files[peer], untouched);
@@ -515,7 +561,7 @@ describe("Fix validation public entry points", function () {
         fs.writeFileSync(valid, withSemicolon);
         fs.writeFileSync(invalid, brokenOriginal);
         const { error, status, stdout, stderr } = spawnSync(process.execPath, [
-            cli, "--fix", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--output", "xml",
+            cli, "--fix", "--validatesyntax", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight", "--output", "xml",
             "--serverport", String(server.port), "--rulesets", "UnnecessarySemicolon", "Valid.groovy", "Invalid.groovy",
         ], { cwd: project, encoding: "utf8", timeout: 120000 });
         assert.ifError(error);
@@ -555,8 +601,8 @@ describe("Fix validation public entry points", function () {
             } finally {
                 restore();
             }
-            assert.deepEqual(checked.map(({ name, text }) => [name, text]), [[name, original], [name, full ? secondPass : firstPass]]);
-            assert.deepEqual(observedOriginals, [original, original]);
+            assert.deepEqual(checked.map(({ name, text }) => [name, text]), [[name, full ? secondPass : firstPass]]);
+            assert.deepEqual(observedOriginals, [original]);
             const err = rejectedRun(instance, file);
             assert.equal(err.line, 0);
             assert.deepEqual(err.fixValidation, { stage: "candidate", reason: "unavailable" });
@@ -654,10 +700,7 @@ describe("Fix validation public entry points", function () {
         } finally {
             restore();
         }
-        assert.deepEqual(checked, [
-            [file, source],
-            [file, expected],
-        ]);
+        assert.deepEqual(checked, [[file, expected]]);
         assert.equal(fs.readFileSync(file, "utf8"), expected);
         assert.deepEqual(Object.keys(instance.lintResult.files), [file]);
         assert.equal(instance.lintResult.files[file].updatedSource, expected);
@@ -681,7 +724,7 @@ describe("Fix validation public entry points", function () {
         assert.equal(instance.status, 1);
         assertNoFixes(instance.lintResult);
         for (const file of files) {
-            assert.deepEqual(rejection(instance.lintResult.files[file]).fixValidation, { stage: "original", reason: "unavailable" });
+            assert.deepEqual(rejection(instance.lintResult.files[file]).fixValidation, { stage: "candidate", reason: "unavailable" });
         }
         const untouched = structuredClone(instance.lintResult.files[files[1]]);
         await instance.fixErrors([ids[0]], { nolintafter: true });
@@ -724,7 +767,7 @@ describe("Fix validation public entry points", function () {
             }).run();
             assert.equal(instance.status, 1);
             assert.equal(instance.outputString, "");
-            assert.deepEqual(passes[1]?.map((file) => path.basename(file)), ["Triggered.groovy"]);
+            assert.deepEqual(passes[1]?.map((file) => path.basename(file)).sort(), ["Simple.groovy", "Triggered.groovy"]);
             assert.deepEqual(rejection(instance.lintResult.files[failed]).fixValidation, { stage: "candidate", reason: "unavailable" });
             assert.deepEqual(instance.lintResult.summary.fixedRules, { IfStatementBraces: 1, UnnecessarySemicolon: 1 });
             assert.equal(fs.readFileSync(failed, "utf8"), original);
@@ -734,6 +777,71 @@ describe("Fix validation public entry points", function () {
         } finally {
             globalThis.fetch = realFetch;
             fs.promises.writeFile = write;
+        }
+    });
+
+    it("verifies the bytes from the formatter's control pass before publishing them", async function () {
+        const name = "Layout.groovy";
+        const file = path.join(root, name);
+        const input = ["class Layout {", "    String tag() { 'layout' }", "}", ""].join(os.EOL);
+        function configure(nolintafter, validatesyntax) {
+            return newLinter({
+                files: name, format: true, nolintafter, validatesyntax,
+                rules: { ClassStartsWithBlankLine: {}, ConsecutiveBlankLines: {} },
+            });
+        }
+        let firstRequest;
+        const fetch = globalThis.fetch;
+        // Duplicate a real diagnostic, as CodeNarc does for some enum classes in the Job DSL corpus.
+        globalThis.fetch = async (url, options) => {
+            const response = await fetch(url, options);
+            if (!firstRequest || !String(url).endsWith("/request")) return response;
+            firstRequest = false;
+            const body = await response.json();
+            const fileResult = body.jsonResult.packages.flatMap(({ files }) => files).find(({ name: reported }) => reported === name);
+            const violation = fileResult.violations.find(({ ruleName }) => ruleName === "ClassStartsWithBlankLine");
+            assert(violation);
+            fileResult.violations.push(violation);
+            return Response.json(body);
+        };
+        function run(nolintafter, validatesyntax) {
+            firstRequest = true;
+            return configure(nolintafter, validatesyntax).run();
+        }
+        try {
+            const baseline = [];
+            for (const nolintafter of [true, false]) {
+            fs.writeFileSync(file, input);
+                const instance = await run(nolintafter, false);
+                assert.equal(instance.status, 0);
+                assert.equal(instance.outputString, "");
+                baseline.push(fs.readFileSync(file, "utf8"));
+            }
+            assert.notEqual(baseline[0], baseline[1], "the control pass must change the first-pass bytes");
+            fs.writeFileSync(file, input);
+            const checked = [];
+            const instance = configure(false, true);
+            const restore = interceptSyntax((sources) => {
+                assert.equal(fs.readFileSync(file, "utf8"), input);
+                assert(!Object.hasOwn(instance.lintResult.files[file], "updatedSource"));
+                assert(!Object.hasOwn(instance.fixer.updatedLintResult.files[file], "updatedSource"));
+                checked.push(...sources.map(({ id, text }) => [id, text]));
+                return sources.map(({ id }) => ({ id, status: "valid" }));
+            });
+            try {
+                firstRequest = true;
+                await instance.run();
+                assert.equal(instance.status, 0);
+                assert.equal(instance.outputString, "");
+                assert.deepEqual(checked, [[file, baseline[1]]]);
+                assert.equal(fs.readFileSync(file, "utf8"), baseline[1]);
+                assert.equal(instance.lintResult.files[file].updatedSource, baseline[1]);
+                assertNoStagedFiles();
+            } finally {
+                restore();
+            }
+        } finally {
+            globalThis.fetch = fetch;
         }
     });
 

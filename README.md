@@ -53,6 +53,7 @@ Any **question**, **problem** or **enhancement request** ? Ask in the [**npm-gro
 | --parse                 | Boolean | Try to compile the source code and return parse errors (since v5.7.0, default to true, use --no-parse to deactivate)                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --format                | Boolean | Format source code                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | --fix                   | Boolean | Automatically fix problems when possible<br/> See [Auto-fixable rules](#auto-fixable-rules)                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --validatesyntax        | Boolean | Validate final Groovy syntax before writing or returning fixed or formatted source. Disabled by default. |
 | -x<br/> --fixrules      | String  | Option for --fix argument: List of rule identifiers to fix (if not specified, all available fixes will be applied). See [Auto-fixable rules](#auto-fixable-rules) <br/> Examples:<br/> - `"SpaceBeforeClosingBrace,SpaceAfterClosingBrace,UnusedImport"`<br/> - `"Indentation"`<br/>                                                                                                                                                                                                                                              |
 | --fixrulesexclude       | String  | Option for --fix argument: Comma-separated list of rule identifiers to exclude from fixes (if not specified, none are excluded). If used with --fixrules, exclusion is applied last (excluded rules cancel included rules). See [Auto-fixable rules](#auto-fixable-rules) <br/> Examples:<br/> - `"Indentation,IndentationClosingBraces,BracesForIfElse"`<br/> - `"UnnecessarySemicolon,SpaceAfterComma"`<br/>                                                                                                                    |
 | --nolintafter           | Boolean | When format or fix is called, a new lint is performed after the fixes to update the returned error list. If you just want the updated source code and do not care about the error logs, use this parameter to improve performances                                                                                                                                                                                                                                                                                                |
@@ -72,28 +73,6 @@ Any **question**, **problem** or **enhancement request** ? Ask in the [**npm-gro
 | -v<br/> --version       | Boolean | Show npm-groovy-lint version (with CodeNarc version)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -p<br/> --path          | String  | (DEPRECATED) Directory containing the files to lint<br/> Example: `./path/to/my/groovy/files`                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | -f<br/> --files         | String  | (DEPRECATED) Comma-separated list of Ant-style file patterns specifying files that must be included.<br/> Default: `"**/*.groovy,**/Jenkinsfile,**/*.gradle"`<br/>Examples:<br/> - `"**/Jenkinsfile"`<br/> - `"**/*.groovy"`<br/> - `"**/*.gradle"`<br/> - `"**/mySingleFile.groovy"`                                                                                                                                                                                                                                             |
-
-### Syntax checks when fixing or formatting
-
-`--fix`, `--format`, and `fixErrors()` check each original and final candidate with the bundled Groovy parser. They do not compile the project.
-A failed or unavailable check leaves that file unchanged, omits `updatedSource`, and does not stop other files.
-A rejection sets exit code 1 even with `--failon none`. Neither `--no-parse` nor `--nolintafter` disables the check.
-HTML and XML reports do not apply fixes. On rejection, raw output (including stdin mode) returns only the original source.
-
-For an invalid candidate, the tool tries to retain an exact copy in a private temporary file and prints its path in text reports.
-In JSON, the `NglFixValidationError` diagnostic exposes `fixValidation.stage`, `reason`, and optional one-based `line` and `column` for that stage.
-`fixValidation.candidatePath` is present only if the copy was saved.
-
-For a rejected candidate, the diagnostic identifies the original file without pointing to a line in that file.
-JSON uses `line: 0` on the diagnostic and reports any candidate coordinates in `fixValidation.line` and `fixValidation.column`.
-SARIF omits `physicalLocation.region`. The message includes any candidate coordinates even if the tool cannot save the copy.
-
-In server mode, syntax checks send file paths and content hashes, not Groovy source text.
-With `--serverhost`, the server must be able to read the original and the client's private temporary files at the same paths.
-Sharing only the project directory is not enough for changed candidates, stdin, or editor buffers.
-If the server cannot read the expected content, or a file exceeds 50 MiB, that file remains unchanged.
-If a running daemon lacks path verification, the client uses the bundled local Java verifier without uploading source or restarting the daemon.
-With `--noserver`, lint and verification run locally. The verifier reads the same paths and checks the same hashes as in server mode.
 
 ### Example calls
 
@@ -168,6 +147,24 @@ With `--noserver`, lint and verification run locally. The verifier reads the sam
 ```shell
     npm-groovy-lint --codenarcargs -basedir="lib/example" -rulesetfiles="file:lib/example/RuleSet-Groovy.groovy" -title="TestTitleCodenarc" -maxPriority1Violations=0' -report="html:ReportTestCodenarc.html"
 ```
+
+### Validate fixes before saving
+
+Add `--validatesyntax` to validate the final source before npm-groovy-lint writes it or returns it.
+
+```shell
+npm-groovy-lint --fix --validatesyntax path/to/MyScript.groovy
+npm-groovy-lint --format --validatesyntax path/to/MyScript.groovy
+```
+
+The option is off by default. It checks only changed files after all applicable fix or format passes.
+Ordinary lint does not use this option. Neither `--no-parse` nor `--nolintafter` disables the final check.
+
+If validation fails or cannot run, npm-groovy-lint keeps the original source and returns status 1.
+It still publishes valid changes to other files. Syntax diagnostics include a recovery path when npm-groovy-lint can save a rejected copy.
+
+For the API, set `validatesyntax: true` in the linter options or in the options passed to `fixErrors()`.
+The check verifies Groovy syntax. It does not resolve project dependencies or prove that fixes preserve behavior.
 
 ## Installation
 

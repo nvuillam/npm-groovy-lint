@@ -6,25 +6,6 @@ import os from "os";
 import * as path from "path";
 import { beforeEachTestCase, copyFilesInTmpDir, checkCodeNarcCallsCounter, SAMPLE_FILE_BIG_PATH, SAMPLE_FILE_SMALL_PATH } from "./helpers/common.js";
 
-function assertRejectedOriginals(linter, tmpDir, checkLocations = false) {
-    const expected = { "GtOutboundServer.groovy": [64, 12], "WithParseError.groovy": [3, 20], "test/groovy-bad.groovy": [8, 1] };
-    const rejected = [];
-    for (const [file, { errors, updatedSource }] of Object.entries(linter.lintResult.files)) {
-        const diagnostics = errors.filter(({ rule }) => rule === "NglFixValidationError");
-        if (!diagnostics.length) continue;
-        const relative = path.relative(tmpDir, file).split(path.sep).join("/");
-        rejected.push(relative);
-        assert.strictEqual(updatedSource, undefined);
-        assert(errors.every(({ fixed }) => fixed !== true), file);
-        assert.deepStrictEqual(fs.readFileSync(file), fs.readFileSync(path.join("lib/example", relative)));
-        if (checkLocations) {
-            const [line, column] = expected[relative];
-            assert.deepStrictEqual(diagnostics.map(d => d.fixValidation), [{ stage: "original", reason: "syntax_error", line, column }]);
-        }
-    }
-    assert.deepStrictEqual(rejected.sort(), Object.keys(expected).sort());
-}
-
 describe("Lint & fix with API", function () {
     beforeEach(beforeEachTestCase);
 
@@ -261,8 +242,9 @@ describe("Lint & fix with API", function () {
                 {},
             ).run();
 
-            assert.strictEqual(linter.status, 1);
-            assertRejectedOriginals(linter, tmpDir, true);
+            assert.strictEqual(linter.status, 0);
+            assert(!linter.lintResult.summary.detectedRules.NglFixValidationError);
+            assert(linter.lintResult.summary.detectedRules.NglParseError > 0);
             assert(linter.lintResult.summary.totalFixedNumber > 0, "Errors have been fixed");
             assert(fs.existsSync(logFile), "Output txt file produced");
             assert(!linter.outputString.includes("NaN"), "Results does not contain NaN");
@@ -298,8 +280,8 @@ describe("Lint & fix with API", function () {
                 {},
             ).run();
 
-            assert.strictEqual(linter.status, 1);
-            assertRejectedOriginals(linter, tmpDir);
+            assert.strictEqual(linter.status, 0);
+            assert(!linter.lintResult.summary.detectedRules.NglFixValidationError);
             assert(linter.lintResult.summary.totalFixedNumber > 0, "Errors have been fixed");
             assert(fs.existsSync(logFile), "Output txt file produced");
             assert(!linter.outputString.includes("NaN"), "Results does not contain NaN");
