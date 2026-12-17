@@ -233,6 +233,20 @@ describe("Fix validation public entry points", function () {
         assert.deepEqual(fs.readdirSync(tmp, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()), []);
     }
 
+    it("keeps an empty inline source separate from files on disk", async function () {
+        const file = path.join(tmp, "Marker.groovy");
+        fs.writeFileSync(file, withSemicolon);
+        for (const validatesyntax of [false, true]) {
+            const instance = await newLinter({ path: tmp, source: "", fix: true, validatesyntax, rulesets: "UnnecessarySemicolon", rules: {} }).run();
+            assert.equal(instance.status, 0);
+            assert.equal(instance.outputString, "");
+            assert.deepEqual(Object.keys(instance.lintResult.files), ["0"]);
+            assert.deepEqual(instance.lintResult.files[0].errors, []);
+            assertNoFixes(instance.lintResult);
+            assert.equal(fs.readFileSync(file, "utf8"), withSemicolon);
+        }
+    });
+
     it("does not verify an unchanged original and keeps normal parsing independent", async function () {
         const file = path.join(root, "Original.groovy");
         fs.writeFileSync(file, brokenOriginal);

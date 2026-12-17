@@ -7,19 +7,28 @@ import os from "os";
 import * as path from "path";
 import { beforeEachTestCase, copyFilesInTmpDir, checkCodeNarcCallsCounter, SAMPLE_FILE_BIG_PATH, SAMPLE_FILE_SMALL_PATH } from "./helpers/common.js";
 
-describe("Lint without fixes", function () {
-    it("preserves plain stdin stdout with or without syntax validation", function () {
-        const [plain, validated] = [[], ["--validatesyntax"]].map((flags) => {
-            const result = spawnSync(process.execPath, ["lib/index.js", "--noserver", "--output", "stdout", "--failon", "none", ...flags, "-"], {
-                input: "def x = 1\n",
-                encoding: "utf8",
-            });
-            assert.ifError(result.error);
-            assert.strictEqual(result.status, 0, result.stderr);
-            assert.strictEqual(result.stderr, "");
-            return result.stdout;
+describe("Lint with stdin", function () {
+    function run(input, ...flags) {
+        const result = spawnSync(process.execPath, ["lib/index.js", "--noserver", "--output", "stdout", "--failon", "none", ...flags, "-"], {
+            input,
+            encoding: "utf8",
         });
-        assert.strictEqual(validated, plain);
+        assert.ifError(result.error);
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.strictEqual(result.stderr, "");
+        return result.stdout;
+    }
+
+    it("preserves plain stdin stdout with or without syntax validation", function () {
+        const input = "def x = 1\n";
+        assert.strictEqual(run(input, "--validatesyntax"), run(input));
+    });
+
+    it("can lint again when formatting exposes a leading quote", function () {
+        const input = '    "hello";\n';
+        const formatted = "'hello'" + os.EOL;
+        assert.strictEqual(run(input, "--format"), formatted + "\n");
+        assert.strictEqual(run(input, "--format", "--validatesyntax"), formatted);
     });
 });
 
