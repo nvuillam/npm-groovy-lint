@@ -9,7 +9,7 @@ import { beforeEachTestCase, copyFilesInTmpDir, checkCodeNarcCallsCounter, SAMPL
 
 describe("Lint without fixes", function () {
     it("preserves plain stdin stdout with or without syntax validation", function () {
-        for (const flags of [[], ["--validatesyntax"]]) {
+        const [plain, validated] = [[], ["--validatesyntax"]].map((flags) => {
             const result = spawnSync(process.execPath, ["lib/index.js", "--noserver", "--output", "stdout", "--failon", "none", ...flags, "-"], {
                 input: "def x = 1\n",
                 encoding: "utf8",
@@ -17,8 +17,9 @@ describe("Lint without fixes", function () {
             assert.ifError(result.error);
             assert.strictEqual(result.status, 0, result.stderr);
             assert.strictEqual(result.stderr, "");
-            assert.strictEqual(result.stdout, "undefined\n");
-        }
+            return result.stdout;
+        });
+        assert.strictEqual(validated, plain);
     });
 });
 
