@@ -41,6 +41,28 @@ describe("Format with API", function () {
         checkCodeNarcCallsCounter(2);
     }).timeout(100000);
 
+    it("(API:source) should add braces after an if condition written on several lines", async function () {
+        const before = normalizeNewLines(String.raw`if ((value ==~ /invoice-(EU|US)-\d+/ || value ==~ /legacy\(ref-v1/) &&
+    total / count > 1 &&
+    enabled) return value
+nextStatement()
+`);
+        const expected = normalizeNewLines(String.raw`if ((value ==~ /invoice-(EU|US)-\d+/ || value ==~ /legacy\(ref-v1/) &&
+    total / count > 1 &&
+    enabled) {
+    return value
+}
+nextStatement()
+`);
+        for (const source of [before, expected]) {
+            const linter = await new NpmGroovyLint({ source, format: true, insight: false, output: "none" }, {}).run();
+            assert(linter.status === 0, `Linter status is 0 (${linter.status} returned)`);
+            // updatedSource is not set when there is nothing to format
+            const formatted = linter.lintResult.files[0]?.updatedSource ?? source;
+            assert.strictEqual(formatted, expected);
+        }
+    }).timeout(100000);
+
     it("(API:source) should format code with custom config", async function () {
         const expectedFixedErrs = 37;
         const prevFileContent = fs.readFileSync(SAMPLE_FILE_SMALL_PATH).toString();

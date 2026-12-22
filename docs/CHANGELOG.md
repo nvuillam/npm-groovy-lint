@@ -2,6 +2,18 @@
 
 ## Beta
 
+- `--fix` and `--format` no longer write invalid Groovy when they add or move braces on code written on several lines ([#637](https://github.com/nvuillam/npm-groovy-lint/issues/637))
+  - `IfStatementBraces` adds the brace after the closing parenthesis of a condition written on several lines, no longer at the end of its first line
+  - `IfStatementBraces` and `ElseBlockBraces` close the brace after the whole statement, when it is written on several lines or follows a block comment
+  - `BracesForIfElse` and `BracesForForLoop` no longer break a condition containing a closure or a URL
+
+## [19.0.2] 2026-12-04
+
+- Upgrade [java-caller](https://github.com/nvuillam/node-java-caller) to v7.0.0 (njre v4, tar v8), fixing known vulnerabilities in the bundled `tar` dependency
+- Upgrade the Docker image base to Alpine 3.24.4, and other non-major dependencies
+
+## [19.0.1] 2026-11-08
+
 - `--format` no longer reports `SpaceAroundMapEntryColon` on `[key: value]` maps and exits 0 again where v18 did ([#622](https://github.com/nvuillam/npm-groovy-lint/issues/622)). The rule has no fixer, so the `format` preset now keeps it `"off"`, as v18's default did. A user config that enables it still applies it.
 - The `advanced` preset accepts `[key: value]`, the usual Groovy style, and reports `[key:value]` instead: `SpaceAroundMapEntryColon` is set with `characterAfterColonRegex: "\\s"`. `all` still applies CodeNarc's default.
 
