@@ -10,39 +10,25 @@ const cli = fileURLToPath(new URL("../lib/index.js", import.meta.url));
 const rejected = "a/Sample.groovy";
 const accepted = "b/Sample.groovy";
 const excluded = "excluded/Excluded.groovy";
-const originalA = [
-    String.raw`if ((value ==~ /asd(12|34)/ || value ==~ /hola\(caracola/) &&`,
-    "    total / count > 1 &&",
-    "    enabled) return value",
-    "nextStatement();",
-    "",
-].join(os.EOL);
-const candidateA = [
-    String.raw`if ((value ==~ /asd(12|34)/ || value ==~ /hola\(caracola/) && {`,
-    "    total / count > 1 &&",
-    "}",
-    "    enabled) return value",
-    "nextStatement()",
-    "",
-].join(os.EOL);
+// The same quoted text appears inside a literal before the double-quoted string to fix.
+const originalA = [`assert '"abc"' == "abc"`, "nextStatement();", ""].join(os.EOL);
+const candidateA = [`assert ''abc'' == "abc"`, "nextStatement()", ""].join(os.EOL);
 const originalB = ["println 'ok';", ""].join(os.EOL);
 const fixedB = ["println 'ok'", ""].join(os.EOL);
 const originalC = ["def = )", ""].join(os.EOL);
 const config = JSON.stringify({
     rules: {
-        IfStatementBraces: { severity: "warning" },
+        UnnecessaryGString: { severity: "warning" },
         UnnecessarySemicolon: { severity: "info" },
-        // Isolate the brace fix and its in-pass ClosingBraceNotAlone trigger.
-        Indentation: { enabled: false },
     },
 });
 
-function assertCandidate(file, tmp) {
+function assertCandidate(file, tmp, expected = candidateA) {
     assert(path.isAbsolute(file), `Expected an absolute candidate path: ${file}`);
     const relative = path.relative(tmp, file);
     assert(relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative), file);
     assert(fs.lstatSync(file).isFile(), `Expected a retained candidate file: ${file}`);
-    assert.deepEqual(fs.readFileSync(file), Buffer.from(candidateA));
+    assert.deepEqual(fs.readFileSync(file), Buffer.from(expected));
     if (process.platform !== "win32") {
         let privatePath = false;
         for (let entry = file; entry !== tmp; entry = path.dirname(entry)) {
@@ -74,7 +60,7 @@ function assertJson(stdout, project, candidate) {
     assert.equal(b.errors.length, 1);
     assert.equal(b.errors[0].rule, "UnnecessarySemicolon");
     assert.equal(b.errors[0].fixed, true);
-    assert.deepEqual(a.errors.map(({ rule }) => rule).sort(), ["IfStatementBraces", "NglFixValidationError", "UnnecessarySemicolon"]);
+    assert.deepEqual(a.errors.map(({ rule }) => rule).sort(), ["NglFixValidationError", "UnnecessaryGString", "UnnecessarySemicolon"]);
     assert(a.errors.every(({ fixed }) => fixed !== true));
     const diagnostic = a.errors.find(({ rule }) => rule === "NglFixValidationError");
     assert.equal(diagnostic.severity, "error");
@@ -107,7 +93,7 @@ describe("Per-file fix syntax guard", function () {
             fs.writeFileSync(path.join(root, ".groovylintrc.json"), config);
             const { error, status, stdout, stderr } = spawnSync(process.execPath, [
                 cli, "--fix", "--validatesyntax", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight",
-                "--rulesets", "IfStatementBraces,UnnecessarySemicolon", "--noserver", "-",
+                "--rulesets", "UnnecessaryGString,UnnecessarySemicolon", "--noserver", "-",
             ], {
                 cwd: root,
                 env: { ...process.env, TMPDIR: root, TMP: root, TEMP: root, NO_COLOR: "1" },
@@ -151,7 +137,7 @@ describe("Per-file fix syntax guard", function () {
                         process.execPath,
                         [
                             cli, mode, "--validatesyntax", "--no-parse", "--nolintafter", "--failon", "none", "--no-insight",
-                            "--rulesets", "IfStatementBraces,UnnecessarySemicolon", "--ignorepattern", "excluded/**",
+                            "--rulesets", "UnnecessaryGString,UnnecessarySemicolon", "--ignorepattern", "excluded/**",
                             "--output", output, ...transport, accepted, excluded, rejected,
                         ],
                         {
@@ -175,7 +161,9 @@ describe("Per-file fix syntax guard", function () {
                     const newCandidates = retained.filter((file) => !previousCandidates.includes(file));
                     assert.equal(newCandidates.length, 1, "Only the rejected file must have a new retained candidate");
                     const [candidate] = newCandidates;
-                    assertCandidate(candidate, tmp);
+                    // The warm server also converts the second literal during formatting.
+                    const expected = server && mode === "--format" ? candidateA.replace('"abc"', "'abc'") : candidateA;
+                    assertCandidate(candidate, tmp, expected);
                     if (output === "json") {
                         assertJson(stdout, project, candidate);
                     } else {

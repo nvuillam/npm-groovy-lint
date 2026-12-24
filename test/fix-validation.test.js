@@ -461,14 +461,15 @@ describe("Fix validation public entry points", function () {
         const files = ["A.groovy", "B.groovy", "C.groovy"].map((name) => path.join(project, name));
         const [unwritable, writable, rejected] = files;
         for (const file of files) fs.writeFileSync(file, withSemicolon);
-        const error = Object.assign(new Error("Permission denied"), { code: "EACCES", path: unwritable });
+        const target = await fs.promises.realpath(unwritable);
+        const error = Object.assign(new Error("Permission denied"), { code: "EACCES", path: target });
         const respond = (sources) => sources.map(({ id, text }) => ({
             id,
             status: id === rejected && text === withoutSemicolon ? "unavailable" : "valid",
         }));
         const write = fs.promises.writeFile;
         fs.promises.writeFile = async (file, ...args) => {
-            if (file === unwritable) throw error;
+            if (file === target) throw error;
             return write(file, ...args);
         };
         try {
