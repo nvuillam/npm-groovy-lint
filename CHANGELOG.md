@@ -1,11 +1,12 @@
 # Changelog
 
-## Beta
+## [19.0.3] 2026-12-24
 
 - `--fix` and `--format` no longer write invalid Groovy when they add or move braces on code written on several lines ([#637](https://github.com/nvuillam/npm-groovy-lint/issues/637))
   - `IfStatementBraces` adds the brace after the closing parenthesis of a condition written on several lines, no longer at the end of its first line
   - `IfStatementBraces` and `ElseBlockBraces` close the brace after the whole statement, when it is written on several lines or follows a block comment
   - `BracesForIfElse` and `BracesForForLoop` no longer break a condition containing a closure or a URL
+- Upgrade js-yaml to v5.6.0, and other non-major dependencies
 
 ## [19.0.2] 2026-12-04
 
