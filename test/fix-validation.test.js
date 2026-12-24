@@ -98,6 +98,25 @@ function unexpectedSyntax() {
 }
 
 describe("Fix validation transport contract", function () {
+    it("uses the configured execution timeout for HTTP syntax verification", async function () {
+        const caller = new CodeNarcCaller([], "running", [], {}, {});
+        caller.execTimeout = 234567;
+        const timeout = AbortSignal.timeout;
+        const deadlines = [];
+        AbortSignal.timeout = (ms) => {
+            deadlines.push(ms);
+            return timeout(ms);
+        };
+        try {
+            const source = { id: "inline", name: "Sample.groovy", text: withoutSemicolon };
+            const results = await withSyntax(() => [{ id: source.id, status: "valid" }], () => caller.verifySyntax([source]));
+            assert.equal(results.get(source.id).status, "valid");
+            assert.deepEqual(deadlines, [caller.execTimeout]);
+        } finally {
+            AbortSignal.timeout = timeout;
+        }
+    });
+
     for (const httpFailure of [false, true]) {
         it(`uses path-only HTTP and ${httpFailure ? "cleans candidates on request failure" : "preserves independent candidate verdicts"}`, async function () {
             const priorTmp = new Map(tmpVars.map((key) => [key, process.env[key]]));
@@ -860,6 +879,60 @@ describe("Fix validation public entry points", function () {
             assert(instance.lintResult.files[file].errors.every(({ fixValidation }) => !fixValidation));
         }
     });
+
+    for (const scenario of ["disk", "inline", "cancelled"]) {
+        it(`handles an unsuccessful second pass (${scenario})`, async function () {
+            const inline = scenario === "inline";
+            const cancelled = scenario === "cancelled";
+            const project = fs.mkdtempSync(path.join(root, "second-pass-"));
+            const failed = inline ? "0" : path.join(project, "Triggered.groovy");
+            const peer = path.join(project, "Peer.groovy");
+            if (!inline) {
+                fs.writeFileSync(failed, original);
+                fs.writeFileSync(peer, withSemicolon);
+            }
+            const call = NpmGroovyLint.prototype.callCodeNarc;
+            const passes = [];
+            NpmGroovyLint.prototype.callCodeNarc = async function () {
+                if (this.origin === "fixAgainAfterFix") {
+                    passes.push(this.origin);
+                    this.status = cancelled ? 9 : 2;
+                    return false;
+                }
+                if (this.origin === "lintAgainAfterFix") passes.push(this.origin);
+                return call.call(this);
+            };
+            try {
+                const instance = newLinter({
+                    ...(inline ? { source: original } : { path: project, files: "*.groovy" }),
+                    fix: true, nolintafter: false, fixrules: "IfStatementBraces,UnnecessarySemicolon",
+                    rules: { IfStatementBraces: {}, UnnecessarySemicolon: {}, Indentation: { spacesPerIndentLevel: 2 } },
+                });
+                await withSyntax(inline || cancelled ? unexpectedSyntax : (sources) => {
+                    assert.deepEqual(sources.map(({ id }) => id), [peer]);
+                    return [{ id: peer, status: "valid" }];
+                }, () => instance.run());
+                assert.equal(instance.status, cancelled ? 9 : 1);
+                assert.equal(instance.outputString, "");
+                assert.deepEqual(passes, inline || cancelled ? ["fixAgainAfterFix"] : ["fixAgainAfterFix", "lintAgainAfterFix"]);
+                assert.deepEqual(rejection(instance.lintResult.files[failed]).fixValidation, { stage: "candidate", reason: "unavailable" });
+                if (cancelled) {
+                    assert.equal(fs.readFileSync(failed, "utf8"), original);
+                    assert.equal(fs.readFileSync(peer, "utf8"), withSemicolon);
+                    assertNoFixes(instance.lintResult);
+                } else if (inline) {
+                    assertNoFixes(instance.lintResult);
+                } else {
+                    assert.equal(fs.readFileSync(failed, "utf8"), original);
+                    assert.equal(fs.readFileSync(peer, "utf8"), withoutSemicolon);
+                    assert.deepEqual(instance.lintResult.summary.fixedRules, { UnnecessarySemicolon: 1 });
+                }
+                assertNoStagedFiles();
+            } finally {
+                NpmGroovyLint.prototype.callCodeNarc = call;
+            }
+        });
+    }
 
     it("isolates a failed staging write from triggered and single-pass peers", async function () {
         const project = fs.mkdtempSync(path.join(root, "stage-"));
