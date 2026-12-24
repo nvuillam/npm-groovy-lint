@@ -1,5 +1,10 @@
 # Changelog
 
+## Beta
+
+- Add opt-in Groovy syntax validation for `--fix` and `--format` with `--validatesyntax` ([#640](https://github.com/nvuillam/npm-groovy-lint/pull/640)).
+  If validation fails or cannot run, the tool preserves the original source for that file and returns status 1.
+
 ## [19.0.3] 2026-12-24
 
 - `--fix` and `--format` no longer write invalid Groovy when they add or move braces on code written on several lines ([#637](https://github.com/nvuillam/npm-groovy-lint/issues/637))
