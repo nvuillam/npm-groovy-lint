@@ -2,6 +2,8 @@ package com.nvuillam
 
 import groovy.ant.AntBuilder
 import groovy.transform.CompileDynamic
+import java.nio.file.FileSystemException
+import java.nio.file.Path
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.regex.Matcher
@@ -316,12 +318,23 @@ class Request {
         // a string startsWith would accept a SIBLING directory sharing the basedir's prefix
         // (basedir /repo/app, file /repo/app-utils/Foo.groovy -> bogus '-utils/Foo.groovy'),
         // silently dropping the file from analysis and poisoning cache and merge keys.
-        java.nio.file.Path base = new File(codeNarcBaseDir).canonicalFile.toPath()
-        java.nio.file.Path target = new File(absolutePath).canonicalFile.toPath()
+        Path base = resolvePath(codeNarcBaseDir)
+        Path target = resolvePath(absolutePath)
         if (target.startsWith(base)) {
             return base.relativize(target).toString().replace('\\', '/')
         }
         return target.toString().replace('\\', '/')
+    }
+
+    private static Path resolvePath(String name) {
+        File file = new File(name)
+        try {
+            // File.getCanonicalFile() can retain the symlink name on Windows.
+            return file.toPath().toRealPath()
+        } catch (FileSystemException ignored) {
+            // Preserve CodeNarc's own error when a selected path no longer resolves.
+            return file.canonicalFile.toPath()
+        }
     }
 
     /**

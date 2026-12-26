@@ -25,6 +25,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 
 // Groovy Json Management
+import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.core.PrettyPrinter
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -47,7 +48,7 @@ class CodeNarcServer {
     private static final Logger LOGGER = LoggerFactory.getLogger(CodeNarcServer.name)
     private static final int SERVER_PORT = System.getenv('SERVER_PORT') ? System.getenv('SERVER_PORT') as int : 7484
     private static final int MAX_IDLE_TIME = 3600000 // 1h
-    private static final long MAX_REQUEST_BODY_BYTES = 50 * 1024 * 1024 // 50 MB
+    private static final int MAX_REQUEST_BODY_BYTES = 50 * 1024 * 1024 // 50 MiB
     // Ignore JSON fields this server does not know: a client newer than this server may
     // send extra request fields, and rejecting them would turn every lint into an HTTP 500
     // (the client would then silently fall back to a slow cold-start JVM per call). The
@@ -56,6 +57,7 @@ class CodeNarcServer {
     private static final ObjectMapper MAPPER = new ObjectMapper()
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
     private static final ObjectReader READER = MAPPER.reader()
+    private static final ObjectReader SYNTAX_READER = READER.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
     private static final ObjectWriter WRITER = MAPPER.writer((PrettyPrinter)null)
 
     private final CountDownLatch latch
@@ -94,6 +96,7 @@ class CodeNarcServer {
             f(longOpt: 'file', type: String, 'File overrides to parse instead of using CodeNarc args (CodeNarc direct only)')
             t(longOpt: 'tokenfile', type: String, 'File where the /kill authorization token is persisted (server mode only, default: <tmpdir>/npm-groovy-lint-server-kill-<port>.token)')
             P(longOpt: 'parallelism', type: int, 'Number of parallel analysis threads, 1 to disable parallelism (CodeNarc direct only; HTTP requests carry it in their payload)')
+            _(longOpt: 'verify-syntax', 'Read a JSON batch of source paths and hashes from stdin and return syntax verdicts without running CodeNarc')
         }
 
         def options = cli.parse(args)
@@ -116,6 +119,15 @@ class CodeNarcServer {
                 new CodeNarcServer(options.port, options.tokenfile ?: null).run()
             } catch (java.net.BindException e) {
                 LOGGER.error('Error starting server on port {}. Is another instance already running?', options.port)
+            }
+            return
+        }
+
+        if (options.'verify-syntax') {
+            Map result = verifySyntaxBatch(System.in)
+            WRITER.writeValue(System.out, result ?: [results: []])
+            if (result == null) {
+                System.exit(1)
             }
             return
         }
@@ -235,17 +247,63 @@ class CodeNarcServer {
         }
     }
 
+    private void restartIdleTimer() {
+        synchronized (timerLock) {
+            currentTimerTask.cancel()
+            timer.purge()
+            currentTimerTask = timer.runAfter(this.MAX_IDLE_TIME, { timerData ->
+                stopServer()
+            })
+        }
+    }
+
+    private static byte[] readRequestBody(HttpExchange http) {
+        byte[] body = http.requestBody.readNBytes(MAX_REQUEST_BODY_BYTES + 1)
+        if (body.length <= MAX_REQUEST_BODY_BYTES) {
+            return body
+        }
+        http.sendResponseHeaders(413, 0)
+        http.responseBody.withWriter { out ->
+            out << '{"status":"error","errorMessage":"Request body too large"}'
+        }
+        return null
+    }
+
+    private static Map verifySyntaxBatch(InputStream input) {
+        try {
+            return GroovySyntaxVerifier.verify(SYNTAX_READER.readTree(input))
+        } catch (JsonProcessingException ignored) {
+            // A malformed envelope must not expose source excerpts in exception messages.
+            return null
+        }
+    }
+
+    private HttpHandler verifySyntax() {
+        return { HttpExchange http ->
+            restartIdleTimer()
+            http.responseHeaders.add('Content-type', 'application/json')
+            Map result
+            int status
+            if (http.requestMethod == 'POST') {
+                byte[] body = readRequestBody(http)
+                if (body == null) {
+                    return
+                }
+                result = verifySyntaxBatch(new ByteArrayInputStream(body))
+                status = result == null ? 400 : 200
+            } else {
+                http.responseHeaders.add('Allow', 'POST')
+                status = 405
+            }
+            http.sendResponseHeaders(status, 0)
+            WRITER.writeValue(http.responseBody, result ?: [results: []])
+        }
+    }
+
     // Request CodeNarc linting
     private HttpHandler request() {
         return { HttpExchange http ->
-            // Restart idle timer
-            synchronized (timerLock) {
-                currentTimerTask.cancel()
-                timer.purge()
-                currentTimerTask = timer.runAfter(this.MAX_IDLE_TIME, { timerData ->
-                    stopServer()
-                })
-            }
+            restartIdleTimer()
 
             String requestKey
             AnalysisPartitioner.RequestHandle handle = new AnalysisPartitioner.RequestHandle()
@@ -256,24 +314,12 @@ class CodeNarcServer {
                 http.responseHeaders.add('Content-type', 'application/json')
 
                 // Enforce request body size limit to prevent OOM from oversized payloads
-                InputStream requestBody = http.getRequestBody()
-                ByteArrayOutputStream buf = new ByteArrayOutputStream()
-                byte[] chunk = new byte[8192]
-                long totalRead = 0
-                int bytesRead
-                while ((bytesRead = requestBody.read(chunk)) != -1) {
-                    totalRead += bytesRead
-                    if (totalRead > MAX_REQUEST_BODY_BYTES) {
-                        http.sendResponseHeaders(413, 0)
-                        http.responseBody.withWriter { out ->
-                            out << '{"status":"error","errorMessage":"Request body too large"}'
-                        }
-                        return
-                    }
-                    buf.write(chunk, 0, bytesRead)
+                byte[] body = readRequestBody(http)
+                if (body == null) {
+                    return
                 }
 
-                Request request = READER.readValue(buf.toByteArray(), Request)
+                Request request = READER.readValue(body, Request)
                 if (request.requestKey != null && request.requestKey != 'undefined') {
                     requestKey = request.requestKey
                     LOGGER.debug("requestKey: $requestKey")
@@ -351,6 +397,7 @@ class CodeNarcServer {
         server.createContext('/ping', ping()).filters.addAll(filters)
         server.createContext('/kill', kill()).filters.addAll(filters)
         server.createContext('/request', request()).filters.addAll(filters)
+        server.createContext('/verify-syntax', verifySyntax()).filters.addAll(filters)
 
         Runtime.runtime.addShutdownHook(new Thread(() -> {
             stopServer()
