@@ -14,29 +14,27 @@
 
 ## Summary
 
-Several organizations and companies integrate this package into their development workflows.
+Notable organizations and companies using this package include **finos**, **HeinleinSupport**, and **docupike**.
 
-*   **finos** (Fintech Open Source Foundation) uses the package for modeler plugins.
+*   **iteratio-com** and **Collegiate-Edu-Nation** also maintain public repositories dependent on this tool.
 
-*   **HeinleinSupport**, **docupike**, and **iteratio-com** are notable organizations maintaining dependent repositories.
+The package is integrated into several popular development tools and software ecosystems.
 
-*   **Collegiate-Edu-Nation** also utilizes the package for educational technology projects.
+*   **checkmk** is a major ecosystem for this package, appearing in over a dozen different repositories for monitoring configurations.
 
-The package is widely adopted across various automation and monitoring ecosystems.
+*   **jenkins** environments utilize it for validating declarative pipelines and CI/CD testing scripts.
 
-*   **checkmk** is the most prevalent tool ecosystem, with over a dozen related repositories including those by **schorschii** and **thl-cmk**.
+*   **sonarqube** and **cypress** projects leverage the linter for static analysis and automation workflows.
 
-*   **Jenkins** environments utilize the linter for declarative pipelines and CI/CD testing.
+*   **vscode** integration is provided through dedicated extensions to support editor-based linting.
 
-*   **SonarQube**, **VS Code**, and **Cypress** integrations use the package for project reporting, editor support, and automation exercises.
+Several high-star repositories demonstrate significant community engagement and usage.
 
-Notable high-star repositories demonstrate the package's utility in specialized projects.
+*   **Nomi-CEu/Nomi-CEu** is the most prominent dependent with 304 stars.
 
-*   **Nomi-CEu/Nomi-CEu** is the highest-rated dependent with 304 stars.
+*   **ethosengine/elohim** is a notable project with 10 stars.
 
-*   **nvuillam/vscode-groovy-lint** provides a popular editor integration with 90 stars.
-
-*   **ethosengine/elohim** is a significant dependent with 10 stars.
+*   **aboe026/software-update-checker** represents one of the multiple repositories maintained by a frequent contributor to the dependency graph.
 
 <!-- gh-dependents-info-summary-end -->
 
