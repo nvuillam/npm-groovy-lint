@@ -26,7 +26,6 @@ const TARGETS = [
     ["com.fasterxml.jackson.core", ["jackson-core", "jackson-databind", "jackson-annotations"], JAVA_DIR],
     ["ch.qos.logback", ["logback-classic", "logback-core"], JAVA_DIR],
     ["org.slf4j", ["slf4j-api"], JAVA_DIR],
-    ["org.codehaus.janino", ["janino", "commons-compiler"], JAVA_DIR],
     ["org.codenarc", ["CodeNarc"], JAVA_DIR],
     ["org.gmetrics", ["GMetrics-Groovy4"], JAVA_DIR],
     // CodeNarcServer is likely a custom build, not from Maven Central

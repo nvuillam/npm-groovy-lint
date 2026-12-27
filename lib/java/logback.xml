@@ -10,7 +10,10 @@
   <import class="ch.qos.logback.classic.encoder.PatternLayoutEncoder"/>
   <import class="ch.qos.logback.core.ConsoleAppender"/>
 
-  <if condition='isDefined("logging.appender.file.level")'>
+  <condition class="ch.qos.logback.core.boolex.IsPropertyDefinedCondition">
+    <key>logging.appender.file.level</key>
+  </condition>
+  <if>
     <then>
       <appender name="FILE" class="ch.qos.logback.core.FileAppender">
         <file>${logging.appender.file.fileName:-npm-groovy-lint.log}</file>

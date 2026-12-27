@@ -48,7 +48,7 @@ This is the main value added on top of CodeNarc. `lib/groovy-lint-fix.js` applie
 ### The Java/Groovy server (built artifact)
 - Source: `groovy/src/main/com/nvuillam/*.groovy` (the server, gzip filters, request/response, capture plugin).
 - Build: `scripts/build-server.js` compiles with `groovyc`, regenerates `groovy/src/main/MANIFEST.MF` (a `Class-Path` listing **every jar filename** in `lib/java/` and `lib/java/groovy/lib/`), and zips a **deterministic** `lib/java/CodeNarcServer.jar`.
-- The dependency jars (CodeNarc, GMetrics, jackson, logback, slf4j, janino, groovy/*) are committed under `lib/java/`. To change a dependency: drop the new jar in (or run `npm run dev:upgrade-jars`), delete the old one, then `npm run server:build` so the manifest's `Class-Path` points at the new filename.
+- The dependency jars (CodeNarc, GMetrics, jackson, logback, slf4j, groovy/*) are committed under `lib/java/`. To change a dependency: drop the new jar in (or run `npm run dev:upgrade-jars`), delete the old one, then `npm run server:build` so the manifest's `Class-Path` points at the new filename.
 
 **Gotcha:** the committed jar is deterministic but its zlib compression is sensitive to the Node version. If the "Update check" CI job reports `lib/java/CodeNarcServer.jar` as changed even though you ran `dev:pre-commit`, rebuild it with the **same Node version as CI** (see `CONTRIBUTING.md`).
 

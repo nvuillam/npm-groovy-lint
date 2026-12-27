@@ -1,6 +1,6 @@
 ---
 name: upgrade-java-deps
-description: Upgrade CodeNarc and the bundled Java dependencies (jackson, logback, slf4j, janino, GMetrics, Groovy libs) that ship inside lib/java/, rebuild the deterministic CodeNarcServer.jar, and verify nothing regressed. Use when bumping CodeNarc, fixing a grype/trivy CVE in a bundled jar, or refreshing the Java toolchain.
+description: Upgrade CodeNarc and the bundled Java dependencies (jackson, logback, slf4j, GMetrics, Groovy libs) that ship inside lib/java/, rebuild the deterministic CodeNarcServer.jar, and verify nothing regressed. Use when bumping CodeNarc, fixing a grype/trivy CVE in a bundled jar, or refreshing the Java toolchain.
 allowed-tools: Bash Read Grep Glob Edit Write
 user-invocable: true
 model: sonnet
@@ -15,7 +15,7 @@ npm-groovy-lint ships a set of **committed Java jars** in `lib/java/` (and Groov
 Security scanners in MegaLinter (**grype**, **trivy**) scan these jars, so jar CVEs surface as Mega-Linter failures even though `npm audit` is clean.
 
 The jars:
-- **Root** (`lib/java/`): `CodeNarc-*-groovy-4.0.jar`, `GMetrics-Groovy4-*.jar`, `jackson-{core,databind,annotations}-*.jar`, `logback-{classic,core}-*.jar`, `slf4j-api-*.jar`, `janino-*.jar`, `commons-compiler-*.jar` — plus `logback.xml` and the built `CodeNarcServer.jar`.
+- **Root** (`lib/java/`): `CodeNarc-*-groovy-4.0.jar`, `GMetrics-Groovy4-*.jar`, `jackson-{core,databind,annotations}-*.jar`, `logback-{classic,core}-*.jar`, `slf4j-api-*.jar` — plus `logback.xml` and the built `CodeNarcServer.jar`.
 - **Groovy** (`lib/java/groovy/lib/`): `groovy-*`, `groovy-ant`, `commons-cli`, `ant*`.
 
 The download targets and group/artifact IDs are codified in **`scripts/update-java-jars.js`** (`TARGETS`). Read it first — it is the source of truth for what is bundled and where.
@@ -73,9 +73,8 @@ There are **two run paths** and they fail differently:
 - **Server mode** (default): Node starts the jar once and talks HTTP. Startup noise is harmless.
 - **One-shot mode** (`--noserver`, and several tests): Node runs `java ... com.nvuillam.CodeNarcServer <args>` and **`JSON.parse`s the entire stdout**. Anything else on stdout breaks it ("Unable to use CodeNarc JSON result").
 
-logback prints its **internal status log to stdout** whenever a config WARN/ERROR occurs. Newer logback versions deprecate the `condition` *attribute* on `<if>` (emitting a WARN) — which dumps status onto stdout and breaks one-shot mode. Mitigations, both already applied in `lib/java/logback.xml`, that you must preserve when bumping logback:
-- A **`<statusListener class="ch.qos.logback.core.status.NopStatusListener"/>`** as the **first** child of `<configuration>` to silence status output.
-- Keep the `<if condition='isDefined("...")'>` **attribute** form. (The `<condition>` *element* form does NOT enable the appender in 1.5.x — it silently evaluates false and the FILE appender is never created, breaking the "log file creation" test.)
+logback prints its **internal status log to stdout** whenever a config WARN/ERROR occurs. That breaks one-shot mode, so when editing `lib/java/logback.xml` or bumping logback:
+- Keep **`<statusListener class="ch.qos.logback.core.status.NopStatusListener"/>`** as the **first** child of `<configuration>` to silence status output.
 - XML comments must not contain a literal `--` (double hyphen) — it's a fatal XML parse error that itself triggers a status dump. Write "no server", not "`--`server".
 
 If a future logback bump changes this behavior, the canonical check is step "verify A" below (stdout must start with `{`).

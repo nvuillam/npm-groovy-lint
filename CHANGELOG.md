@@ -1,5 +1,9 @@
 # Changelog
 
+## Beta
+
+- Remove the bundled `janino` and `commons-compiler` jars, making the package about 1.1 MB smaller. The log file is still enabled with `-Dlogging.appender.file.level`
+
 ## [19.0.3] 2026-12-24
 
 - `--fix` and `--format` no longer write invalid Groovy when they add or move braces on code written on several lines ([#637](https://github.com/nvuillam/npm-groovy-lint/issues/637))
