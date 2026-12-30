@@ -1,4 +1,4 @@
-FROM alpine:3.25.0
+FROM alpine:3.25.1
 WORKDIR /
 
 ARG NPM_GROOVY_LINT_VERSION='latest'
