@@ -2,6 +2,7 @@
 
 ## Beta
 
+- Docker: we now advise using the image from GitHub Container Registry, `ghcr.io/nvuillam/npm-groovy-lint`. The same image is still published on Docker Hub
 - Remove the bundled `janino` and `commons-compiler` jars, making the package about 1.1 MB smaller. The log file is still enabled with `-Dlogging.appender.file.level`
 
 ## [19.0.3] 2026-12-24
