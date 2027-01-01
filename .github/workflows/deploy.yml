@@ -53,7 +53,7 @@ jobs:
           git config --global user.email nicolas.vuillamy@gmail.com
       - run: BETAID="$(date -d @"$(git log -1 --pretty=%ct)" '+%Y%m%d%H%M')" && npm version prerelease --preid="beta-$BETAID"
         shell: bash
-      # Staged on npm: the version is public only once a maintainer approves it with 2FA, in "Staged Packages" on npmjs.com
+      # Staged on npm: the version is public only once a maintainer approves it with 2FA, in "Staged Packages" on the npm website
       - run: npm stage publish --tag beta
       - name: Get published version
         id: version
@@ -86,7 +86,7 @@ jobs:
       - run: |
           git config --global user.name nvuillam
           git config --global user.email nicolas.vuillamy@gmail.com
-      # Staged on npm: the version is public only once a maintainer approves it with 2FA, in "Staged Packages" on npmjs.com
+      # Staged on npm: the version is public only once a maintainer approves it with 2FA, in "Staged Packages" on the npm website
       - run: npm stage publish
       - name: Get published version
         id: version
