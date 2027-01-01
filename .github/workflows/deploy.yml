@@ -129,19 +129,19 @@ jobs:
 
       - name: Wait until the published version is available on npm
         # Approve the staged version on npm before approving this job: the image installs it from npm.
-        # npm can still take several minutes to serve it
+        # npm can then take up to 20 minutes to serve it
         env:
           NPM_VERSION: ${{ needs.deploy_beta_to_npm.outputs.version }}
         run: |
-          for attempt in $(seq 1 120); do
+          for attempt in $(seq 1 240); do
             if [ "$(npm view "npm-groovy-lint@${NPM_VERSION}" version --prefer-online 2>/dev/null)" = "${NPM_VERSION}" ]; then
               echo "npm-groovy-lint@${NPM_VERSION} is available on npm"
               exit 0
             fi
-            echo "Waiting for npm-groovy-lint@${NPM_VERSION} on npm (${attempt}/120)..."
+            echo "Waiting for npm-groovy-lint@${NPM_VERSION} on npm (${attempt}/240)..."
             sleep 10
           done
-          echo "::error::npm-groovy-lint@${NPM_VERSION} is still not available on npm after 20 minutes: approve it on npm, then run this job again"
+          echo "::error::npm-groovy-lint@${NPM_VERSION} is still not available on npm after 40 minutes: approve it on npm, then run this job again"
           exit 1
 
       - name: Get current date
@@ -201,19 +201,19 @@ jobs:
 
       - name: Wait until the published version is available on npm
         # Approve the staged version on npm before approving this job: the image installs it from npm.
-        # npm can still take several minutes to serve it
+        # npm can then take up to 20 minutes to serve it
         env:
           NPM_VERSION: ${{ needs.deploy_release_to_npm.outputs.version }}
         run: |
-          for attempt in $(seq 1 120); do
+          for attempt in $(seq 1 240); do
             if [ "$(npm view "npm-groovy-lint@${NPM_VERSION}" version --prefer-online 2>/dev/null)" = "${NPM_VERSION}" ]; then
               echo "npm-groovy-lint@${NPM_VERSION} is available on npm"
               exit 0
             fi
-            echo "Waiting for npm-groovy-lint@${NPM_VERSION} on npm (${attempt}/120)..."
+            echo "Waiting for npm-groovy-lint@${NPM_VERSION} on npm (${attempt}/240)..."
             sleep 10
           done
-          echo "::error::npm-groovy-lint@${NPM_VERSION} is still not available on npm after 20 minutes: approve it on npm, then run this job again"
+          echo "::error::npm-groovy-lint@${NPM_VERSION} is still not available on npm after 40 minutes: approve it on npm, then run this job again"
           exit 1
 
       - name: Get current date
