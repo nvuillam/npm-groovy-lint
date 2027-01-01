@@ -33,7 +33,7 @@ extra:
     - icon: fontawesome/brands/github
       link: https://github.com/nvuillam/npm-groovy-lint
     - icon: fontawesome/brands/docker
-      link: https://hub.docker.com/r/nvuillam/npm-groovy-lint
+      link: https://github.com/nvuillam/npm-groovy-lint/pkgs/container/npm-groovy-lint
   generator: false
 nav:
   - "Home": "index.md"
